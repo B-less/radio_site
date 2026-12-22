@@ -1,38 +1,53 @@
 {{define "content"}}
-<section class="tuner" data-player>
+<section class="tuner">
   <div class="wide">
-    <h1>Turn the dial, hear a station</h1>
-    {{if .Data.Stations}}
-    <div class="dial" data-dial>
-      <div class="dial-band">
-        {{range .Data.Stations}}<a href="/stations/{{.ID}}" data-id="{{.ID}}" data-stream="{{.StreamURL}}" data-name="{{.Name}}">{{.Name}}</a>{{end}}
-        <span class="needle" aria-hidden="true"></span>
+    <div class="tuner-top">
+      <h1>What do you want to hear?</h1>
+      <form class="search" action="/" role="search" data-search>
+        {{with .Data.Category}}<input type="hidden" name="category" value="{{.}}">{{end}}
+        <label for="q">Search stations</label>
+        <input id="q" name="q" type="search" value="{{.Data.Query}}" placeholder="Name, description or place">
+      </form>
+    </div>
+    <nav id="categories" class="categories" aria-label="Category">
+      <a href="/{{if .Data.Query}}?q={{.Data.Query}}{{end}}" data-filter{{if not .Data.Category}} aria-current="true"{{end}}>All</a>
+      {{range .Data.Categories}}<a href="/?category={{.Value}}{{if $.Data.Query}}&q={{$.Data.Query}}{{end}}" data-filter{{if eq .Value $.Data.Category}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+    </nav>
+    <div id="dial" class="dial">
+      {{if .Data.Stations}}
+      <div class="dial-scroll">
+        <div class="dial-band">
+          {{range .Data.Dial}}<a href="/stations/{{.ID}}" data-tune {{template "station-data" .}}>{{.Name}}</a>{{end}}
+          <span class="needle" aria-hidden="true"></span>
+        </div>
       </div>
+      <div class="dial-one">
+        <button type="button" data-step="-1" aria-label="Previous station"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="dial-window"><span data-dial-name></span><span class="needle" aria-hidden="true"></span></div>
+        <button type="button" data-step="1" aria-label="Next station"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+      {{else if or .Data.Query .Data.Category}}<p>No station matches. Try another word or category.</p>
+      {{else}}<p>No stations here yet. <a href="/stations/new">Add the first one</a>.</p>{{end}}
     </div>
-    <div class="now">
-      {{template "controls"}}
-      <div><p class="now-name" data-name-out></p><p data-status role="status">Pick a station on the dial, then press play</p></div>
-    </div>
-    {{else}}
-    <p>No stations are on air yet. <a href="/stations/new">Add the first one</a>.</p>
-    {{end}}
   </div>
 </section>
-{{if .Data.Stations}}
-<section class="wide">
-  <h2>On the dial</h2>
+<section id="stations" class="wide">
+  {{if .Data.Stations}}
+  <h2>{{with category .Data.Category}}{{.}} stations{{else}}All stations{{end}}</h2>
   <ul class="stations">
     {{range .Data.Stations}}
-    <li>
-      <a href="/stations/{{.ID}}">
-        {{template "art" .}}
-        <span class="station-text"><strong>{{.Name}}</strong><span class="clip">{{.Description}}</span></span>
-        <span class="station-meta">{{with category .Category}}<span>{{.}}</span>{{end}}{{if .Listeners}}<span>{{.Listeners}} listening</span>{{end}}</span>
-      </a>
+    <li {{template "station-data" .}}>
+      {{template "art" .}}
+      <div class="station-text">
+        <a href="/stations/{{.ID}}">{{.Name}}</a>
+        <span class="clip">{{.Description}}</span>
+        <span class="small">{{if .OffAir}}<strong class="bad">Off air</strong> {{end}}{{join (category .Category) .Location}}</span>
+      </div>
+      <button type="button" class="play" data-toggle>{{template "play-icon"}}</button>
     </li>
     {{end}}
   </ul>
-  {{if .Data.More}}<p>There are more stations on the dial. <a href="/signup">Sign up</a> or <a href="/login">log in</a> to hear them all.</p>{{end}}
+  {{end}}
+  {{if .Data.More}}<p>There are more stations than these. <a href="/signup">Sign up</a> or <a href="/login">log in</a> to hear them all.</p>{{end}}
 </section>
-{{end}}
 {{end}}

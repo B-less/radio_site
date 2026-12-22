@@ -1,19 +1,49 @@
 {{define "content"}}{{with .Data.Station}}
-<section class="tuner" data-player data-id="{{.ID}}" data-stream="{{.StreamURL}}">
-  <div class="wide station-hero">
+<section class="tuner" {{template "station-data" .}}>
+  <div class="wide hero">
     {{template "art" .}}
     <div>
       <h1>{{.Name}}</h1>
-      <div class="now">{{template "controls"}}<p data-status role="status">Press play to listen</p></div>
+      {{with join (category .Category) .Location}}<p class="lead">{{.}}</p>{{end}}
+      <div class="hero-controls">
+        <button type="button" class="listen" data-toggle data-worded>{{template "play-icon"}}<span data-word>Listen live</span></button>
+        <label class="volume">Volume <input type="range" min="0" max="100" data-volume></label>
+      </div>
+      <p data-status>{{if .OffAir}}Off air. The stream stopped answering {{ago .DownSince}}.{{else if eq .StreamStatus "On air"}}On air now{{end}}</p>
     </div>
   </div>
 </section>
-<section class="wide">
-  <p class="description">{{.Description}}</p>
-  <p class="quiet">{{with category .Category}}{{.}} station a{{else}}A{{end}}dded by {{.Owner}} on {{date .Created}}. {{if .Listeners}}{{plural .Listeners "person" "people"}} listening now.{{end}}</p>
-  {{if $.Data.CanEdit}}<div class="actions">
-    <a class="button" href="/stations/{{.ID}}/edit">Edit station</a>
-    <form method="post" action="/stations/{{.ID}}/delete" data-confirm="Delete {{.Name}}? This also deletes its listening history."><button class="link danger">Delete station</button></form>
-  </div>{{end}}
-</section>
+<div class="wide columns">
+  <section class="about">
+    <h2>About this station</h2>
+    <p class="description">{{.Description}}</p>
+    <dl class="facts">
+      {{with category .Category}}<dt>Category</dt><dd><a href="/?category={{$.Data.Station.Category}}">{{.}}</a></dd>{{end}}
+      {{with .Location}}<dt>Broadcasts from</dt><dd>{{.}}</dd>{{end}}
+      {{with .Language}}<dt>Language</dt><dd>{{.}}</dd>{{end}}
+      {{with .Website}}<dt>Website</dt><dd><a href="{{.}}" target="_blank" rel="noopener nofollow ugc">{{.}}</a></dd>{{end}}
+      <dt>Added by</dt><dd>{{.Owner}} on {{date .Created}}</dd>
+      {{if .Listeners}}<dt>Listening now</dt><dd>{{plural .Listeners "person" "people"}}</dd>{{end}}
+    </dl>
+    <div class="actions">
+      <button type="button" class="button outline js-only" data-copy>Copy link to share</button>
+      {{if $.Data.CanEdit}}
+      <a class="button" href="/stations/{{.ID}}/edit">Edit station</a>
+      <form method="post" action="/stations/{{.ID}}/delete" data-confirm="Delete {{.Name}}? This also deletes its listening history."><button class="link bad">Delete station</button></form>
+      {{end}}
+    </div>
+  </section>
+  {{if $.Data.Similar}}
+  <section class="similar">
+    <h2>More {{lower (category .Category)}}</h2>
+    <ul class="stations">
+      {{range $.Data.Similar}}<li {{template "station-data" .}}>
+        {{template "art" .}}
+        <div class="station-text"><a href="/stations/{{.ID}}">{{.Name}}</a><span class="clip">{{.Description}}</span></div>
+        <button type="button" class="play" data-toggle>{{template "play-icon"}}</button>
+      </li>{{end}}
+    </ul>
+  </section>
+  {{end}}
+</div>
 {{end}}{{end}}

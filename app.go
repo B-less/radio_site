@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -16,8 +17,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -29,6 +32,7 @@ const (
 	sessionCookie  = "session"
 	listenerCookie = "listener"
 	maxImage       = 5 << 20
+	dialStations   = 6 // how many fit on the dial
 	guestStations  = 5 // how many stations the home page shows before login
 )
 
@@ -47,14 +51,17 @@ func categoryLabel(value string) string {
 
 type App struct {
 	store     *Store
+	streams   *StreamChecker
+	check     func(context.Context, string) StreamResult // streams.check, except in tests
+	jobs      sync.WaitGroup                             // checks started by saving a station
 	site      string
 	pages     map[string]*template.Template
 	assets    string // hash of static files, so browsers refetch them after a deploy
 	dummyHash string
 }
 
-func newApp(store *Store, site string) (*App, error) {
-	a := &App{store: store, site: site, pages: map[string]*template.Template{}}
+func newApp(store *Store, streams *StreamChecker, site string) (*App, error) {
+	a := &App{store: store, streams: streams, check: streams.check, site: site, pages: map[string]*template.Template{}}
 	h := sha256.New()
 	err := fs.WalkDir(files, "static", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -75,12 +82,12 @@ func newApp(store *Store, site string) (*App, error) {
 	}
 	funcs := template.FuncMap{
 		"category": categoryLabel,
-		"initial": func(s string) string {
-			r, _ := utf8.DecodeRuneInString(s)
-			return strings.ToUpper(string(r))
-		},
-		"date":   func(t time.Time) string { return t.Format("2 January 2006") },
-		"plural": plural,
+		"art":      artFor,
+		"lower":    strings.ToLower,
+		"ago":      func(t time.Time) string { return ago(store.now().Sub(t)) },
+		"join":     joinNonEmpty,
+		"date":     func(t time.Time) string { return t.Format("2 January 2006") },
+		"plural":   plural,
 	}
 	for _, name := range names {
 		if name == "templates/layout.html" {
@@ -101,6 +108,42 @@ func plural(n int64, one, many string) string {
 		return "1 " + one
 	}
 	return strconv.FormatInt(n, 10) + " " + many
+}
+
+func joinNonEmpty(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), ", ")
+}
+
+func ago(d time.Duration) string {
+	switch {
+	case d < 2*time.Minute:
+		return "a minute ago"
+	case d < time.Hour:
+		return fmt.Sprintf("%d minutes ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return plural(int64(d.Hours()), "hour", "hours") + " ago"
+	}
+	return fmt.Sprintf("%d days ago", int(d.Hours()/24))
+}
+
+// Art is a picture for stations that have none, drawn on an 80 by 80 square.
+type Art struct{ Ground, Ink, Path string }
+
+var (
+	artColors = [][2]string{{"#f6bd4a", "#173f6b"}, {"#173f6b", "#edf2f7"}, {"#1f6b57", "#edf2f7"}, {"#0d2947", "#f6bd4a"},
+		{"#cf2e1f", "#ffffff"}, {"#b9d2e8", "#173f6b"}, {"#edc9a4", "#7a2417"}}
+	artPaths = []string{
+		"M0 80A40 40 0 0 1 80 80ZM20 20h40v12H20z",
+		"M14 16h52v8H14zM14 32h52v8H14zM14 48h34v8H14z",
+		"M52 12a28 28 0 1 0 16 44A24 24 0 0 1 52 12z",
+		"M40 10a30 30 0 0 1 0 60z",
+		"M0 44q10-10 20 0t20 0t20 0t20 0v36H0z",
+	}
+)
+
+func artFor(id int64) Art {
+	c := artColors[id%int64(len(artColors))]
+	return Art{c[0], c[1], artPaths[id%int64(len(artPaths))]}
 }
 
 // handler is a request handler that can fail; wrap turns errors into pages.
@@ -128,14 +171,13 @@ func (a *App) routes() http.Handler {
 	open("GET /stations/{id}/image", a.stationImage)
 	open("POST /stations/{id}/ping", a.ping)
 
+	member("POST /stations/check", a.checkStream)
 	member("GET /stations/new", a.newStation)
 	member("POST /stations/new", a.newStation)
 	member("GET /stations/{id}/edit", a.editStation)
 	member("POST /stations/{id}/edit", a.editStation)
 	member("POST /stations/{id}/delete", a.deleteStation)
 	member("GET /dashboard", a.dashboard)
-	member("GET /dashboard/analytics", a.analytics)
-	member("GET /dashboard/stations", a.myStations)
 	member("GET /dashboard/profile", a.profile)
 	member("POST /dashboard/profile", a.changePassword)
 
@@ -430,12 +472,26 @@ func ensureListener(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) home(w http.ResponseWriter, r *http.Request) error {
+	query := strings.TrimSpace(r.FormValue("q"))
+	category := r.FormValue("category")
+	var where []string
+	var args []any
+	if categoryLabel(category) != "" {
+		where, args = append(where, "s.category = ?"), append(args, category)
+	} else {
+		category = ""
+	}
+	if query != "" {
+		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(query)) + "%"
+		where = append(where, `(LOWER(s.name) LIKE ? ESCAPE '\' OR LOWER(s.description) LIKE ? ESCAPE '\' OR LOWER(s.location) LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like)
+	}
 	guest := currentUser(r) == nil
 	limit := 0
 	if guest {
 		limit = guestStations + 1 // one extra tells us whether there are more
 	}
-	stations, err := a.store.stations(r.Context(), limit, "")
+	stations, err := a.store.stations(r.Context(), limit, strings.Join(where, " AND "), args...)
 	if err != nil {
 		return err
 	}
@@ -445,9 +501,11 @@ func (a *App) home(w http.ResponseWriter, r *http.Request) error {
 	}
 	ensureListener(w, r)
 	return a.render(w, r, http.StatusOK, "home", "", struct {
-		Stations []*Station
-		More     bool
-	}{stations, more})
+		Stations, Dial  []*Station
+		More            bool
+		Query, Category string
+		Categories      []Category
+	}{stations, stations[:min(len(stations), dialStations)], more, query, category, categories})
 }
 
 func (a *App) stationPage(w http.ResponseWriter, r *http.Request) error {
@@ -455,11 +513,19 @@ func (a *App) stationPage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	var similar []*Station
+	if st.Category != "" {
+		similar, err = a.store.stations(r.Context(), 3, "s.category = ? AND s.id <> ?", st.Category, st.ID)
+		if err != nil {
+			return err
+		}
+	}
 	ensureListener(w, r)
 	return a.render(w, r, http.StatusOK, "station", st.Name, struct {
 		Station *Station
+		Similar []*Station
 		CanEdit bool
-	}{st, canEdit(currentUser(r), st)})
+	}{st, similar, canEdit(currentUser(r), st)})
 }
 
 func (a *App) stationImage(w http.ResponseWriter, r *http.Request) error {
@@ -516,6 +582,12 @@ func (a *App) editableStation(r *http.Request) (*Station, error) {
 	return st, err
 }
 
+// checkStream answers the form's "Test stream" button.
+func (a *App) checkStream(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(a.check(r.Context(), strings.TrimSpace(r.PostFormValue("stream_url"))))
+}
+
 type stationForm struct {
 	Station    *Station
 	Categories []Category
@@ -539,7 +611,7 @@ func (a *App) stationForm(w http.ResponseWriter, r *http.Request, st *Station, t
 	if r.Method != http.MethodPost {
 		return a.render(w, r, http.StatusOK, "station_form", title, form)
 	}
-	img, errs := readStationForm(r, st)
+	img, errs := a.readStationForm(r, st)
 	if len(errs) > 0 {
 		form.Errors = errs
 		return a.render(w, r, http.StatusUnprocessableEntity, "station_form", title, form)
@@ -547,6 +619,7 @@ func (a *App) stationForm(w http.ResponseWriter, r *http.Request, st *Station, t
 	if err := a.store.saveStation(r.Context(), st, img); err != nil {
 		return err
 	}
+	a.jobs.Go(func() { a.checkStation(context.Background(), st) })
 	http.Redirect(w, r, fmt.Sprintf("/stations/%d", st.ID), http.StatusSeeOther)
 	return nil
 }
@@ -557,7 +630,7 @@ const imageTooBig = "Choose an image smaller than 5 MB."
 
 // readStationForm copies the submitted fields into st and returns the uploaded
 // image, if any, and what's wrong with the form.
-func readStationForm(r *http.Request, st *Station) (*Image, []string) {
+func (a *App) readStationForm(r *http.Request, st *Station) (*Image, []string) {
 	if err := r.ParseMultipartForm(maxImage); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return nil, []string{imageTooBig}
@@ -570,6 +643,9 @@ func readStationForm(r *http.Request, st *Station) (*Image, []string) {
 	st.Description = strings.TrimSpace(r.PostFormValue("description"))
 	st.StreamURL = strings.TrimSpace(r.PostFormValue("stream_url"))
 	st.Category = r.PostFormValue("category")
+	st.Location = strings.TrimSpace(r.PostFormValue("location"))
+	st.Language = strings.TrimSpace(r.PostFormValue("language"))
+	st.Website = strings.TrimSpace(r.PostFormValue("website"))
 
 	var errs []string
 	if n := utf8.RuneCountInString(st.Name); n == 0 || n > 80 {
@@ -578,8 +654,16 @@ func readStationForm(r *http.Request, st *Station) (*Image, []string) {
 	if n := utf8.RuneCountInString(st.Description); n == 0 || n > 1000 {
 		errs = append(errs, "Describe the station in up to 1,000 characters.")
 	}
-	if u, err := url.Parse(st.StreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(st.StreamURL) > 500 {
-		errs = append(errs, "Enter the full stream address, starting with https:// or http://.")
+	if msg := a.streams.addressError(st.StreamURL); msg != "" {
+		errs = append(errs, msg)
+	}
+	if utf8.RuneCountInString(st.Location) > 80 || utf8.RuneCountInString(st.Language) > 80 {
+		errs = append(errs, "Keep the place and the language under 80 characters each.")
+	}
+	if st.Website != "" {
+		if u, err := url.Parse(st.Website); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(st.Website) > 500 {
+			errs = append(errs, "Enter the full website address, starting with https://.")
+		}
 	}
 	if st.Category != "" && categoryLabel(st.Category) == "" {
 		errs = append(errs, "Choose a category from the list.")
@@ -615,7 +699,7 @@ func (a *App) deleteStation(w http.ResponseWriter, r *http.Request) error {
 	if err := a.store.deleteStation(r.Context(), st.ID); err != nil {
 		return err
 	}
-	to := "/dashboard/stations"
+	to := "/dashboard"
 	if st.OwnerID != currentUser(r).ID {
 		to = "/admin"
 	}
@@ -631,18 +715,22 @@ type bar struct {
 }
 
 type chart struct {
-	Bars     []bar
-	Max      int64
-	From, To string
+	Bars  []bar
+	Width int
+	Max   int64
+	Total int64
+	From  string
 }
 
 const chartHeight = 100
 
+// newChart draws one bar per day, the last being today.
 func newChart(now time.Time, counts []int64) chart {
-	date := func(i int) string { return now.UTC().AddDate(0, 0, i-statsDays+1).Format("2 Jan") }
-	c := chart{From: date(0), To: date(statsDays - 1)}
+	date := func(i int) string { return now.UTC().AddDate(0, 0, i-len(counts)+1).Format("2 January") }
+	c := chart{Width: len(counts) * 20, From: date(0)}
 	for _, n := range counts {
 		c.Max = max(c.Max, n)
+		c.Total += n
 	}
 	for i, n := range counts {
 		if n == 0 {
@@ -654,67 +742,43 @@ func newChart(now time.Time, counts []int64) chart {
 	return c
 }
 
-func (a *App) ownStations(r *http.Request) ([]*Station, error) {
-	return a.store.stations(r.Context(), 0, "s.owner_id = ?", currentUser(r).ID)
-}
-
 func (a *App) dashboard(w http.ResponseWriter, r *http.Request) error {
-	stations, err := a.ownStations(r)
+	user := currentUser(r)
+	stations, err := a.store.stations(r.Context(), 0, "s.owner_id = ?", user.ID)
 	if err != nil {
 		return err
 	}
-	daily, err := a.store.dailyPlays(r.Context(), currentUser(r).ID)
+	daily, err := a.store.dailyPlays(r.Context(), user.ID)
 	if err != nil {
 		return err
 	}
-	var d struct {
-		Stations, Listeners, Active, Plays int64
-		Chart                              chart
+	d := struct {
+		Stations  []*Station
+		Listeners int64
+		Days      int
+		Selected  int64 // the station in the chart, 0 for all
+		Chart     chart
+	}{Stations: stations, Days: statsDays}
+	if r.FormValue("days") == "7" {
+		d.Days = 7
 	}
-	d.Stations = int64(len(stations))
 	for _, s := range stations {
 		d.Listeners += s.Listeners
-		d.Plays += s.Plays
-		if s.Listeners > 0 {
-			d.Active++
+		if r.FormValue("station") == strconv.FormatInt(s.ID, 10) {
+			d.Selected = s.ID
 		}
 	}
 	total := make([]int64, statsDays)
-	for _, counts := range daily {
+	for id, counts := range daily {
+		if d.Selected != 0 && d.Selected != id {
+			continue
+		}
 		for i, n := range counts {
 			total[i] += n
 		}
 	}
-	d.Chart = newChart(a.store.now(), total)
-	return a.render(w, r, http.StatusOK, "dashboard", "Dashboard", d)
-}
-
-func (a *App) analytics(w http.ResponseWriter, r *http.Request) error {
-	stations, err := a.ownStations(r)
-	if err != nil {
-		return err
-	}
-	daily, err := a.store.dailyPlays(r.Context(), currentUser(r).ID)
-	if err != nil {
-		return err
-	}
-	type row struct {
-		*Station
-		Chart chart
-	}
-	var rows []row
-	for _, s := range stations {
-		rows = append(rows, row{s, newChart(a.store.now(), daily[s.ID])})
-	}
-	return a.render(w, r, http.StatusOK, "analytics", "Analytics", rows)
-}
-
-func (a *App) myStations(w http.ResponseWriter, r *http.Request) error {
-	stations, err := a.ownStations(r)
-	if err != nil {
-		return err
-	}
-	return a.render(w, r, http.StatusOK, "my_stations", "Your stations", stations)
+	d.Chart = newChart(a.store.now(), total[statsDays-d.Days:])
+	return a.render(w, r, http.StatusOK, "dashboard", "Your stations", d)
 }
 
 // Admin

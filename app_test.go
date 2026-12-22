@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 type site struct {
 	*httptest.Server
 	store *Store
+	app   *App
 }
 
 // newSite runs against SQLite, or against TEST_DATABASE_URL (which it wipes).
@@ -35,13 +38,15 @@ func newSite(t *testing.T) *site {
 			t.Fatal(err)
 		}
 	}
-	app, err := newApp(store, "Test Radio")
+	app, err := newApp(store, newStreamChecker(false), "Test Radio")
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.check = func(context.Context, string) StreamResult { return StreamResult{OK: true, Message: "Works"} }
+	t.Cleanup(app.jobs.Wait)
 	srv := httptest.NewServer(app.routes())
 	t.Cleanup(srv.Close)
-	return &site{srv, store}
+	return &site{srv, store, app}
 }
 
 type browser struct {
@@ -187,10 +192,10 @@ func TestGuestsSeeFiveStations(t *testing.T) {
 	for _, n := range []string{"One", "Two", "Three", "Four", "Five", "Six"} {
 		b.saveStation("/stations/new", 200, n, stream, nil)
 	}
-	if n := strings.Count(guest.get("/", 200), "data-stream="); n != 5 {
+	if n := strings.Count(guest.get("/", 200), "<li data-station"); n != 5 {
 		t.Errorf("guest sees %d stations", n)
 	}
-	if n := strings.Count(b.get("/", 200), "data-stream="); n != 6 {
+	if n := strings.Count(b.get("/", 200), "<li data-station"); n != 6 {
 		t.Errorf("member sees %d stations", n)
 	}
 }
@@ -224,8 +229,8 @@ func TestListening(t *testing.T) {
 	check(0, 2)
 	guest.post("/stations/1/ping", 204)
 	check(1, 3)
-	contains(t, ama.get("/dashboard", 200), "<dd>1 of 1</dd>")
-	contains(t, ama.get("/dashboard/analytics", 200), "1 Mar: 3 plays")
+	contains(t, ama.get("/dashboard", 200), "1 person is listening now")
+	contains(t, ama.get("/dashboard?days=7&station=1", 200), "1 March: 3 plays")
 	now = now.AddDate(0, 0, 30)
 	check(0, 0)
 	guest.post("/stations/99/ping", 404)
@@ -294,7 +299,7 @@ func TestImportDjango(t *testing.T) {
 	b.post("/login", 422, "username", "locked", "password", "old password")
 	b.post("/login", 200, "username", "ike", "password", "old password")
 	contains(t, b.get("/dashboard/profile", 200), "22 March 2025")
-	mine := b.get("/dashboard/stations", 200)
+	mine := b.get("/dashboard", 200)
 	contains(t, mine, "Ike FM")
 	if strings.Contains(mine, "Orphan") {
 		t.Error("ike got the orphan station")
@@ -306,4 +311,141 @@ func TestImportDjango(t *testing.T) {
 	b.post("/login", 200, "username", "ike", "password", "old password") // with the new hash
 	b.post("/login", 200, "username", "bless", "password", "old password")
 	contains(t, b.get("/admin", 200), "Orphan")
+}
+
+func TestSearchAndCategories(t *testing.T) {
+	s := newSite(t)
+	b := s.browser(t)
+	b.signup("ama")
+	b.saveStation("/stations/new", 200, "Highlife 100%", stream, nil)
+	b.saveStation("/stations/new", 200, "Night Bus", stream, nil)
+	guest := s.browser(t)
+	for path, want := range map[string]int{"/?q=HIGH": 1, "/?q=100%25": 1, "/?q=%25": 1, "/?q=_": 0, "/?q=all+day": 2,
+		"/?category=music": 2, "/?category=news": 0, "/?category=music&q=bus": 1, "/?category=bogus": 2} {
+		if n := strings.Count(guest.get(path, 200), "<li data-station"); n != want {
+			t.Errorf("%s shows %d stations, want %d", path, n, want)
+		}
+	}
+	contains(t, guest.get("/?q=zzz", 200), "No station matches")
+	page := guest.get("/stations/1", 200)
+	contains(t, page, "More music")
+	contains(t, page, "Night Bus")
+}
+
+func TestOffAir(t *testing.T) {
+	s := newSite(t)
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	s.store.now = func() time.Time { return now }
+	b := s.browser(t)
+	b.signup("ama")
+	b.saveStation("/stations/new", 200, "Sky", stream, nil)
+	s.app.jobs.Wait()
+	contains(t, b.get("/dashboard", 200), "On air")
+
+	fail := func() {
+		t.Helper()
+		st, err := s.store.station(t.Context(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.app.checkStation(t.Context(), st)
+	}
+	s.app.check = func(context.Context, string) StreamResult { return StreamResult{} }
+	fail()
+	if strings.Contains(b.get("/dashboard", 200), "is off air") {
+		t.Error("one failure raised the alarm")
+	}
+	now = now.Add(5 * time.Minute)
+	fail()
+	contains(t, b.get("/dashboard", 200), "Its stream stopped answering 5 minutes ago")
+	contains(t, b.get("/", 200), "Off air")
+
+	// A result for an address that has since changed doesn't count.
+	if err := s.store.recordCheck(t.Context(), 1, "https://old.example.com", true); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.get("/dashboard", 200), "is off air")
+	s.app.check = func(context.Context, string) StreamResult { return StreamResult{OK: true} }
+	b.saveStation("/stations/1/edit", 200, "Sky", stream+"?new", nil)
+	s.app.jobs.Wait()
+	if strings.Contains(b.get("/dashboard", 200), "is off air") {
+		t.Error("still off air with a new, working address")
+	}
+	contains(t, b.saveStation("/stations/1/edit", 422, "Sky", "http://localhost:8000/stream", nil), "only works on your own computer")
+}
+
+func TestStreamChecker(t *testing.T) {
+	kind, body, status := "audio/mpeg", "sound", 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", kind)
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+
+	c := newStreamChecker(true)
+	for _, test := range []struct {
+		kind, body string
+		status     int
+		ok         bool
+		want       string
+	}{
+		{"audio/mpeg", "sound", 200, true, "The stream works"},
+		{"audio/mpeg", "", 200, false, "sent no sound"},
+		{"audio/mpeg", "sound", 404, false, "404"},
+		{"text/html; charset=utf-8", "<p>", 200, false, "web page"},
+		{"audio/x-mpegurl", "https://example.com/live", 200, false, "playlist file"},
+		{"application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-VERSION:3", 200, true, "The stream works"},
+	} {
+		kind, body, status = test.kind, test.body, test.status
+		got := c.check(t.Context(), srv.URL)
+		if got.OK != test.ok || !strings.Contains(got.Message, test.want) {
+			t.Errorf("%+v: got %+v", test, got)
+		}
+	}
+
+	// The guard itself, past the check of the address's spelling.
+	kind, body, status = "audio/mpeg", "sound", 200
+	guarded := newStreamChecker(false)
+	guarded.allowPrivate = true
+	if got := guarded.check(t.Context(), srv.URL); got.OK || got.Message != msgLocal {
+		t.Errorf("private address was reached: %+v", got)
+	}
+	srv.Close()
+	if got := c.check(t.Context(), srv.URL); got.OK || got.Message != msgNothing {
+		t.Errorf("dead stream: %+v", got)
+	}
+
+	for ip, want := range map[string]bool{"8.8.8.8": true, "2606:4700::1": true, "127.0.0.1": false, "10.1.2.3": false,
+		"169.254.169.254": false, "::1": false, "::ffff:127.0.0.1": false, "fd00::1": false, "100.64.0.1": false, "0.0.0.0": false} {
+		if isPublic(netip.MustParseAddr(ip)) != want {
+			t.Errorf("isPublic(%s) = %v", ip, !want)
+		}
+	}
+}
+
+func TestOldDatabaseGainsColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(schema + `
+		INSERT INTO users (username, password_hash, created_at) VALUES ('ama', '', 1);
+		INSERT INTO stations (owner_id, name, description, stream_url, category, created_at) VALUES (1, 'Sky', 'd', 'u', '', 1);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // opening it again must be harmless
+		s, err := openStore("", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.station(t.Context(), 1)
+		if err != nil || st.Name != "Sky" || st.StreamStatus() != "Not checked yet" {
+			t.Errorf("station = %+v, %v", st, err)
+		}
+		s.db.Close()
+	}
 }

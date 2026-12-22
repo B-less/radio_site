@@ -1,6 +1,5 @@
 {{define "content"}}<section class="wide">
   <h1>{{.User.Username}}</h1>
-  {{template "tabs" .}}
   <p>Member since {{date .User.Created}}</p>
   <h2>Change password</h2>
   {{if .Data.Saved}}<p class="success" role="status">Password changed. Other devices have been logged out.</p>{{end}}

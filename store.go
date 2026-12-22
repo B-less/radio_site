@@ -72,6 +72,17 @@ CREATE TABLE IF NOT EXISTS plays (
 	PRIMARY KEY (station_id, day)
 );`
 
+// Columns added to stations since the first release. openStore adds any that an
+// existing database lacks.
+var stationColumns = []struct{ name, kind string }{
+	{"location", "TEXT NOT NULL DEFAULT ''"},
+	{"language", "TEXT NOT NULL DEFAULT ''"},
+	{"website", "TEXT NOT NULL DEFAULT ''"},
+	{"failures", "BIGINT NOT NULL DEFAULT 0"},   // failed stream checks in a row
+	{"down_since", "BIGINT NOT NULL DEFAULT 0"}, // when the first of them happened
+	{"checked_at", "BIGINT NOT NULL DEFAULT 0"},
+}
+
 type User struct {
 	ID           int64
 	Username     string
@@ -88,10 +99,31 @@ type Station struct {
 	Description  string
 	StreamURL    string
 	Category     string
+	Location     string
+	Language     string
+	Website      string
 	ImageVersion int64 // 0 means no image
 	Created      time.Time
 	Listeners    int64
 	Plays        int64 // over the last statsDays days
+	Failures     int64
+	DownSince    time.Time
+	Checked      bool
+}
+
+func (s *Station) OffAir() bool { return s.Failures >= offAirAfter }
+
+// StreamStatus describes the last stream checks in a few words.
+func (s *Station) StreamStatus() string {
+	switch {
+	case s.OffAir():
+		return "Off air"
+	case !s.Checked:
+		return "Not checked yet"
+	case s.Failures > 0:
+		return "Not answering"
+	}
+	return "On air"
 }
 
 type Image struct {
@@ -130,6 +162,16 @@ func openStore(dbURL, path string) (*Store, error) {
 	if _, err := s.db.Exec(ddl); err != nil {
 		s.db.Close()
 		return nil, err
+	}
+	for _, c := range stationColumns {
+		if rows, err := s.db.Query("SELECT " + c.name + " FROM stations LIMIT 0"); err == nil {
+			rows.Close()
+			continue
+		}
+		if _, err := s.db.Exec("ALTER TABLE stations ADD COLUMN " + c.name + " " + c.kind); err != nil {
+			s.db.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -255,17 +297,17 @@ func (s *Store) deleteSession(ctx context.Context, tokenHash string) error {
 
 // Stations
 
-// stations returns stations matching where, newest first. A limit of 0 means all.
+// stations returns stations matching where, newest first and those off air last. A limit of 0 means all.
 func (s *Store) stations(ctx context.Context, limit int, where string, args ...any) ([]*Station, error) {
 	query := `SELECT s.id, s.owner_id, u.username, s.name, s.description, s.stream_url, s.category,
-		s.image_version, s.created_at,
+		s.location, s.language, s.website, s.image_version, s.created_at, s.failures, s.down_since, s.checked_at,
 		(SELECT COUNT(*) FROM listeners l WHERE l.station_id = s.id AND l.last_seen > ?),
 		(SELECT CAST(COALESCE(SUM(p.count), 0) AS BIGINT) FROM plays p WHERE p.station_id = s.id AND p.day >= ?)
 		FROM stations s JOIN users u ON u.id = s.owner_id `
 	if where != "" {
 		query += "WHERE " + where
 	}
-	query += " ORDER BY s.id DESC"
+	query += " ORDER BY CASE WHEN s.failures >= " + strconv.Itoa(offAirAfter) + " THEN 1 ELSE 0 END, s.id DESC"
 	if limit > 0 {
 		query += " LIMIT " + strconv.Itoa(limit)
 	}
@@ -279,12 +321,15 @@ func (s *Store) stations(ctx context.Context, limit int, where string, args ...a
 	var out []*Station
 	for rows.Next() {
 		var st Station
-		var created int64
+		var created, down, checked int64
 		if err := rows.Scan(&st.ID, &st.OwnerID, &st.Owner, &st.Name, &st.Description, &st.StreamURL,
-			&st.Category, &st.ImageVersion, &created, &st.Listeners, &st.Plays); err != nil {
+			&st.Category, &st.Location, &st.Language, &st.Website, &st.ImageVersion, &created,
+			&st.Failures, &down, &checked, &st.Listeners, &st.Plays); err != nil {
 			return nil, err
 		}
 		st.Created = time.Unix(created, 0).UTC()
+		st.DownSince = time.Unix(down, 0).UTC()
+		st.Checked = checked > 0
 		out = append(out, &st)
 	}
 	return out, rows.Err()
@@ -311,12 +356,18 @@ func (s *Store) saveStation(ctx context.Context, st *Station, img *Image) error 
 	defer tx.Rollback()
 	now := s.now()
 	if st.ID == 0 {
-		err = tx.QueryRowContext(ctx, s.q(`INSERT INTO stations (owner_id, name, description, stream_url, category, created_at)
-			VALUES (?, ?, ?, ?, ?, ?) RETURNING id`),
-			st.OwnerID, st.Name, st.Description, st.StreamURL, st.Category, now.Unix()).Scan(&st.ID)
+		err = tx.QueryRowContext(ctx, s.q(`INSERT INTO stations (owner_id, name, description, stream_url, category,
+			location, language, website, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`),
+			st.OwnerID, st.Name, st.Description, st.StreamURL, st.Category, st.Location, st.Language, st.Website, now.Unix()).Scan(&st.ID)
 	} else {
-		_, err = tx.ExecContext(ctx, s.q(`UPDATE stations SET name = ?, description = ?, stream_url = ?, category = ? WHERE id = ?`),
-			st.Name, st.Description, st.StreamURL, st.Category, st.ID)
+		// A new stream address starts with a clean record.
+		_, err = tx.ExecContext(ctx, s.q(`UPDATE stations SET name = ?, description = ?, category = ?,
+			location = ?, language = ?, website = ?,
+			failures = CASE WHEN stream_url = ? THEN failures ELSE 0 END,
+			checked_at = CASE WHEN stream_url = ? THEN checked_at ELSE 0 END,
+			stream_url = ? WHERE id = ?`),
+			st.Name, st.Description, st.Category, st.Location, st.Language, st.Website,
+			st.StreamURL, st.StreamURL, st.StreamURL, st.ID)
 	}
 	if err != nil {
 		return err
@@ -333,6 +384,19 @@ func (s *Store) saveStation(ctx context.Context, st *Station, img *Image) error 
 		}
 	}
 	return tx.Commit()
+}
+
+// recordCheck stores the outcome of checking a station's stream, unless the
+// address has changed since the check began.
+func (s *Store) recordCheck(ctx context.Context, id int64, streamURL string, ok bool) error {
+	now := s.now().Unix()
+	if ok {
+		_, err := s.exec(ctx, `UPDATE stations SET failures = 0, checked_at = ? WHERE id = ? AND stream_url = ?`, now, id, streamURL)
+		return err
+	}
+	_, err := s.exec(ctx, `UPDATE stations SET down_since = CASE WHEN failures = 0 THEN ? ELSE down_since END,
+		failures = failures + 1, checked_at = ? WHERE id = ? AND stream_url = ?`, now, now, id, streamURL)
+	return err
 }
 
 func (s *Store) deleteStation(ctx context.Context, id int64) error {

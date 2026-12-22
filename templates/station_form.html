@@ -1,21 +1,42 @@
-{{define "content"}}<section class="narrow">
-  <h1>{{.Title}}</h1>
-  {{template "errors" .Data.Errors}}
-  <form method="post" enctype="multipart/form-data" class="fields">
+{{define "content"}}<div class="wide columns">
+  <section class="about">
+    <h1>{{.Title}}</h1>
+    {{template "errors" .Data.Errors}}
     {{with .Data.Station}}
-    <label for="name">Name</label>
-    <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
-    <label for="description">Description</label>
-    <textarea id="description" name="description" rows="4" maxlength="1000" required>{{.Description}}</textarea>
-    <label for="stream_url">Stream address</label>
-    <input id="stream_url" name="stream_url" type="url" value="{{.StreamURL}}" maxlength="500" placeholder="https://" aria-describedby="stream-hint" required>
-    <p class="hint" id="stream-hint">The direct audio link, not your station's web page. Browsers may block http:// streams, so use https:// if you can.</p>
-    <label for="category">Category</label>
-    <select id="category" name="category"><option value="">None</option>{{$c := .Category}}{{range $.Data.Categories}}<option value="{{.Value}}"{{if eq .Value $c}} selected{{end}}>{{.Label}}</option>{{end}}</select>
-    <label for="image">Image</label>
-    <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-describedby="image-hint">
-    <p class="hint" id="image-hint">Optional. Up to 5 MB.{{if .ImageVersion}} Leave empty to keep the current image.{{end}}</p>
-    <button class="button">{{if .ID}}Save changes{{else}}Add station{{end}}</button>
+    <form method="post" enctype="multipart/form-data" class="fields" data-station-form>
+      <label for="stream_url">Stream address</label>
+      <div class="with-button">
+        <input id="stream_url" name="stream_url" type="url" value="{{.StreamURL}}" maxlength="500" placeholder="https://" aria-describedby="stream-hint" required>
+        <button type="button" class="button outline js-only" data-test>Test stream</button>
+      </div>
+      <p class="hint" id="stream-hint" role="status" data-test-result>The direct audio link from your streaming service, not your web page.</p>
+      <label for="name">Name</label>
+      <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
+      <label for="description">What do you play?</label>
+      <textarea id="description" name="description" rows="3" maxlength="1000" required>{{.Description}}</textarea>
+      <div class="pair">
+        <div><label for="category">Category</label>
+        <select id="category" name="category"><option value="">None</option>{{$c := .Category}}{{range $.Data.Categories}}<option value="{{.Value}}"{{if eq .Value $c}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+        <div><label for="location">Broadcasts from</label>
+        <input id="location" name="location" value="{{.Location}}" maxlength="80" placeholder="City, country"></div>
+        <div><label for="language">Language</label>
+        <input id="language" name="language" value="{{.Language}}" maxlength="80"></div>
+        <div><label for="website">Website</label>
+        <input id="website" name="website" type="url" value="{{.Website}}" maxlength="500" placeholder="https://"></div>
+      </div>
+      <label for="image">Image</label>
+      <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-describedby="image-hint">
+      <p class="hint" id="image-hint">Up to 5 MB.{{if .ImageVersion}} Leave empty to keep the current image.{{else}} Without one, the station gets a drawn picture.{{end}}</p>
+      <button class="button">{{if .ID}}Save changes{{else}}Add station{{end}}</button>
+    </form>
     {{end}}
-  </form>
-</section>{{end}}
+  </section>
+  <aside class="preview js-only" aria-label="Preview">
+    <h2>How listeners will see it</h2>
+    <div class="preview-card">
+      <div class="dial"><div class="dial-window"><span data-preview="name"></span><span class="needle" aria-hidden="true"></span></div></div>
+      <p data-preview="description"></p>
+      <p class="small" data-preview="meta"></p>
+    </div>
+  </aside>
+</div>{{end}}

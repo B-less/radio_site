@@ -20,6 +20,7 @@ Open http://localhost:8000. Data goes into `data/radio.db` (SQLite).
 | `PORT` | `8000` | Port to listen on |
 | `SITE_NAME` | `My Radio Site` | Name in the header and page titles |
 | `DATABASE_URL` | none | Postgres address; replaces SQLite when set |
+| `ALLOW_PRIVATE_STREAMS` | off | Set to `1` to allow streams on your own computer or network, for testing. Never on a public site |
 | `DB_PATH` | `data/radio.db` | Where the SQLite file lives |
 
 ## Make someone an admin
@@ -73,10 +74,17 @@ heroku run bin/radio_site make-admin USERNAME
 - `main.go`: settings, startup and the commands
 - `app.go`: routes, accounts, stations, dashboard and admin
 - `password.go`, `import.go`: password checks and the import from Django
+- `stream.go`: checks whether streams work
 - `store.go`: every database query, for SQLite and Postgres
 - `templates/`, `static/`: pages, styles and the player, built into the binary
 
+`static/app.js` swaps the page's contents instead of reloading, so the player keeps
+going while people browse. Everything but listening also works without JavaScript.
+
 While a stream plays, the browser pings the server every 25 seconds. That drives
 the listener counts, and each new listening session counts as one play.
+
+The server opens every station's stream every 5 minutes. After two failures in a row
+the station shows as off air.
 
 The typeface is Jost, under the licence in `static/jost-LICENSE.txt`.

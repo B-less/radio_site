@@ -1,16 +1,37 @@
 {{define "content"}}<section class="wide">
-  <h1>Dashboard</h1>
-  {{template "tabs" .}}
   {{if .Data.Stations}}
-  <dl class="figures">
-    <div><dt>Listening now</dt><dd>{{.Data.Listeners}}</dd></div>
-    <div><dt>Stations with listeners</dt><dd>{{.Data.Active}} of {{.Data.Stations}}</dd></div>
-    <div><dt>Plays in 30 days</dt><dd>{{.Data.Plays}}</dd></div>
-  </dl>
-  <h2>Streaming activity</h2>
-  {{template "chart" .Data.Chart}}
+  <h1>{{if eq .Data.Listeners 0}}Nobody is listening right now{{else if eq .Data.Listeners 1}}1 person is listening now{{else}}{{.Data.Listeners}} people are listening now{{end}}</h1>
+  {{range .Data.Stations}}{{if .OffAir}}<div class="alarm">
+    <p><strong>{{.Name}} is off air.</strong> Its stream stopped answering {{ago .DownSince}}, so visitors hear nothing.</p>
+    <a class="button" href="/stations/{{.ID}}/edit?test">Check the stream</a>
+  </div>{{end}}{{end}}
+  <div class="chart-head">
+    <div><h2>Plays per day</h2><p class="quiet">{{plural .Data.Chart.Total "play" "plays"}}{{if .Data.Chart.Max}}, busiest day {{.Data.Chart.Max}}{{end}}</p></div>
+    <form action="/dashboard" class="chart-options" data-autosubmit>
+      {{if gt (len .Data.Stations) 1}}<select name="station" aria-label="Station"><option value="">All stations</option>{{range .Data.Stations}}<option value="{{.ID}}"{{if eq .ID $.Data.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>{{end}}
+      <select name="days" aria-label="Period"><option value="30">30 days</option><option value="7"{{if eq .Data.Days 7}} selected{{end}}>7 days</option></select>
+      <button class="button outline no-js">Show</button>
+    </form>
+  </div>
+  <figure class="chart">
+    <svg viewBox="0 0 {{.Data.Chart.Width}} 100" preserveAspectRatio="none" role="img" aria-label="Plays per day since {{.Data.Chart.From}}, at most {{.Data.Chart.Max}} in a day">
+      {{range .Data.Chart.Bars}}<rect x="{{.X}}" y="{{.Y}}" width="17" height="{{.H}}"><title>{{.Label}}</title></rect>{{end}}
+    </svg>
+    <figcaption><span>{{.Data.Chart.From}}</span><span>Today</span></figcaption>
+  </figure>
+  <h2>Stations</h2>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Name</th><th scope="col">Stream</th><th scope="col">Listening now</th><th scope="col">Plays, 30 days</th><th scope="col">Manage</th></tr></thead>
+    <tbody>{{range .Data.Stations}}<tr>
+      <th scope="row"><a href="/stations/{{.ID}}">{{.Name}}</a></th>
+      <td>{{if .OffAir}}<strong class="bad">Off air</strong>{{else}}{{.StreamStatus}}{{end}}</td>
+      <td>{{.Listeners}}</td><td>{{.Plays}}</td>
+      <td><a href="/stations/{{.ID}}/edit" aria-label="Edit {{.Name}}">Edit</a></td>
+    </tr>{{end}}</tbody>
+  </table></div>
   {{else}}
-  <p>You have no stations yet. Add one and its listeners show up here.</p>
+  <h1>Put your station on the dial</h1>
+  <p>You have no stations yet. Add one, and see here how many people listen.</p>
   <a class="button" href="/stations/new">Add a station</a>
   {{end}}
 </section>{{end}}

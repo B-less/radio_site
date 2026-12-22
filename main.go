@@ -36,7 +36,7 @@ func run() error {
 		return command(store, os.Args[1:])
 	}
 
-	app, err := newApp(store, env("SITE_NAME", "My Radio Site"))
+	app, err := newApp(store, newStreamChecker(os.Getenv("ALLOW_PRIVATE_STREAMS") == "1"), env("SITE_NAME", "My Radio Site"))
 	if err != nil {
 		return err
 	}
@@ -51,6 +51,11 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	watching := make(chan struct{})
+	go func() {
+		defer close(watching)
+		app.watchStreams(ctx)
+	}()
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	log.Printf("listening on %s", srv.Addr)
@@ -61,7 +66,10 @@ func run() error {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdown)
+		err := srv.Shutdown(shutdown)
+		<-watching
+		app.jobs.Wait()
+		return err
 	}
 }
 
