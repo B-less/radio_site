@@ -113,6 +113,34 @@ Auto DJ works on Heroku, but live shows don't: broadcasting apps can't connect,
 because Heroku only passes web traffic through. Music is stored in Postgres, so check
 it against your plan's size limit. Run one web dyno only: each would play its own stream.
 
+## Run it on a PC at home
+
+On a PC with Ubuntu 24.04, in a terminal:
+
+```bash
+sudo apt install -y git golang-go
+```
+
+```bash
+git clone https://github.com/B-less/radio_site.git && cd radio_site
+```
+
+```bash
+go build -o deploy/radio_site .
+```
+
+```bash
+sudo bash deploy/setup.sh home "My Radio Site"
+```
+
+The site starts now and whenever the PC does, and the PC no longer goes to sleep. It
+can be reached from your home network only. In a broadcasting app on the same PC, use
+`localhost` as the address. To allow sleep again:
+`sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target`
+
+To update, run `git pull` and then the last two commands again. To put the site
+online, see below: run the script again with your domain. The site's data stays.
+
 ## Deploy to your own server
 
 For Ubuntu 24.04 or Debian 12, or newer. First point your domain at the server: at your
