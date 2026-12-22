@@ -1,0 +1,16 @@
+{{define "content"}}<section class="narrow">
+  <h1>Sign up</h1>
+  <p>Hear every station and put your own on the dial.</p>
+  {{template "errors" .Data.Errors}}
+  <form method="post" action="/signup" class="fields">
+    <label for="username">Username</label>
+    <input id="username" name="username" value="{{.Data.Username}}" minlength="3" maxlength="30" autocomplete="username" autocapitalize="none" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" minlength="8" autocomplete="new-password" aria-describedby="password-hint" required>
+    <p class="hint" id="password-hint">At least 8 characters.</p>
+    <label for="confirm">Repeat password</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+    <button class="button">Sign up</button>
+  </form>
+  <p>Already have an account? <a href="/login">Log in</a></p>
+</section>{{end}}

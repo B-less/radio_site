@@ -1,0 +1,20 @@
+{{define "content"}}<section class="wide">
+  <h1>Admin</h1>
+  <h2>Stations</h2>
+  {{if .Data.Stations}}<div class="scroll"><table>
+    <thead><tr><th>Name</th><th>Owner</th><th>Plays in 30 days</th><th>Actions</th></tr></thead>
+    <tbody>{{range .Data.Stations}}<tr>
+      <td><a href="/stations/{{.ID}}">{{.Name}}</a></td><td>{{.Owner}}</td><td>{{.Plays}}</td>
+      <td class="actions"><a href="/stations/{{.ID}}/edit" aria-label="Edit {{.Name}}">Edit</a>
+        <form method="post" action="/stations/{{.ID}}/delete" data-confirm="Delete {{.Name}}? This also deletes its listening history."><button class="link danger" aria-label="Delete {{.Name}}">Delete</button></form></td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<p>No stations yet.</p>{{end}}
+  <h2>Users</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Username</th><th>Joined</th><th>Role</th><th>Actions</th></tr></thead>
+    <tbody>{{range .Data.Users}}<tr>
+      <td>{{.Username}}</td><td>{{date .Created}}</td><td>{{if .IsAdmin}}Admin{{else}}Member{{end}}</td>
+      <td class="actions">{{if ne .ID $.User.ID}}<form method="post" action="/admin/users/{{.ID}}/delete" data-confirm="Delete {{.Username}} and all their stations?"><button class="link danger" aria-label="Delete {{.Username}}">Delete</button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+</section>{{end}}

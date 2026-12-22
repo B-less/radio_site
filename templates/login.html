@@ -1,0 +1,13 @@
+{{define "content"}}<section class="narrow">
+  <h1>Log in</h1>
+  {{template "errors" .Data.Errors}}
+  <form method="post" action="/login" class="fields">
+    <input type="hidden" name="next" value="{{.Data.Next}}">
+    <label for="username">Username</label>
+    <input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" autocapitalize="none" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button class="button">Log in</button>
+  </form>
+  <p>New here? <a href="/signup">Sign up</a></p>
+</section>{{end}}

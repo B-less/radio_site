@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{if .Title}}{{.Title}} | {{end}}{{.Site}}</title>
+  <link rel="icon" href="/static/icon.svg?v={{.Assets}}" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css?v={{.Assets}}">
+  <script src="/static/app.js?v={{.Assets}}" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <a class="brand" href="/">{{.Site}}</a>
+    <nav aria-label="Main">
+      {{if .User}}
+        <a href="/dashboard">Dashboard</a>
+        {{if .User.IsAdmin}}<a href="/admin">Admin</a>{{end}}
+        <form method="post" action="/logout"><button class="link">Log out</button></form>
+      {{else}}
+        <a href="/login">Log in</a>
+        <a href="/signup">Sign up</a>
+      {{end}}
+    </nav>
+  </header>
+  <main id="main">{{template "content" .}}</main>
+</body>
+</html>
+
+{{define "errors"}}{{if .}}<ul class="errors" role="alert">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}{{end}}
+
+{{define "art"}}{{if .ImageVersion}}<img class="art" src="/stations/{{.ID}}/image?v={{.ImageVersion}}" alt="" loading="lazy">{{else}}<span class="art" aria-hidden="true">{{initial .Name}}</span>{{end}}{{end}}
+
+{{define "controls"}}<button type="button" class="play" data-play aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="icon-play" d="M7 4v16l13-8z"/><path class="icon-stop" d="M6 6h12v12H6z"/></svg></button>{{end}}
+
+{{define "tabs"}}<nav class="tabs" aria-label="Dashboard">
+  <a href="/dashboard"{{if eq .Path "/dashboard"}} aria-current="page"{{end}}>Overview</a>
+  <a href="/dashboard/analytics"{{if eq .Path "/dashboard/analytics"}} aria-current="page"{{end}}>Analytics</a>
+  <a href="/dashboard/stations"{{if eq .Path "/dashboard/stations"}} aria-current="page"{{end}}>Stations</a>
+  <a href="/dashboard/profile"{{if eq .Path "/dashboard/profile"}} aria-current="page"{{end}}>Profile</a>
+</nav>{{end}}
+
+{{define "chart"}}<figure class="chart">
+  {{if .Max}}
+  <figcaption>Plays per day, busiest day {{.Max}}</figcaption>
+  <svg viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="Plays per day from {{.From}} to {{.To}}, at most {{.Max}} in a day">
+    {{range .Bars}}<rect x="{{.X}}" y="{{.Y}}" width="16" height="{{.H}}"><title>{{.Label}}</title></rect>{{end}}
+  </svg>
+  <div class="chart-range"><span>{{.From}}</span><span>{{.To}}</span></div>
+  {{else}}<p class="quiet">No plays in the last 30 days.</p>{{end}}
+</figure>{{end}}

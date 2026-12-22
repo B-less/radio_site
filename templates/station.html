@@ -1,0 +1,19 @@
+{{define "content"}}{{with .Data.Station}}
+<section class="tuner" data-player data-id="{{.ID}}" data-stream="{{.StreamURL}}">
+  <div class="wide station-hero">
+    {{template "art" .}}
+    <div>
+      <h1>{{.Name}}</h1>
+      <div class="now">{{template "controls"}}<p data-status role="status">Press play to listen</p></div>
+    </div>
+  </div>
+</section>
+<section class="wide">
+  <p class="description">{{.Description}}</p>
+  <p class="quiet">{{with category .Category}}{{.}} station a{{else}}A{{end}}dded by {{.Owner}} on {{date .Created}}. {{if .Listeners}}{{plural .Listeners "person" "people"}} listening now.{{end}}</p>
+  {{if $.Data.CanEdit}}<div class="actions">
+    <a class="button" href="/stations/{{.ID}}/edit">Edit station</a>
+    <form method="post" action="/stations/{{.ID}}/delete" data-confirm="Delete {{.Name}}? This also deletes its listening history."><button class="link danger">Delete station</button></form>
+  </div>{{end}}
+</section>
+{{end}}{{end}}

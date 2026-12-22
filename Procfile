@@ -1,1 +1,1 @@
-web: gunicorn radio_site.wsgi --log-file -
+web: bin/radio_site

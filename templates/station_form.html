@@ -1,0 +1,21 @@
+{{define "content"}}<section class="narrow">
+  <h1>{{.Title}}</h1>
+  {{template "errors" .Data.Errors}}
+  <form method="post" enctype="multipart/form-data" class="fields">
+    {{with .Data.Station}}
+    <label for="name">Name</label>
+    <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
+    <label for="description">Description</label>
+    <textarea id="description" name="description" rows="4" maxlength="1000" required>{{.Description}}</textarea>
+    <label for="stream_url">Stream address</label>
+    <input id="stream_url" name="stream_url" type="url" value="{{.StreamURL}}" maxlength="500" placeholder="https://" aria-describedby="stream-hint" required>
+    <p class="hint" id="stream-hint">The direct audio link, not your station's web page. Browsers may block http:// streams, so use https:// if you can.</p>
+    <label for="category">Category</label>
+    <select id="category" name="category"><option value="">None</option>{{$c := .Category}}{{range $.Data.Categories}}<option value="{{.Value}}"{{if eq .Value $c}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <label for="image">Image</label>
+    <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-describedby="image-hint">
+    <p class="hint" id="image-hint">Optional. Up to 5 MB.{{if .ImageVersion}} Leave empty to keep the current image.{{end}}</p>
+    <button class="button">{{if .ID}}Save changes{{else}}Add station{{end}}</button>
+    {{end}}
+  </form>
+</section>{{end}}

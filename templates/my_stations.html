@@ -1,0 +1,16 @@
+{{define "content"}}<section class="wide">
+  <h1>Your stations</h1>
+  {{template "tabs" .}}
+  {{if .Data}}<ul class="stations">
+    {{range .Data}}
+    <li>
+      <a href="/stations/{{.ID}}">
+        {{template "art" .}}
+        <span class="station-text"><strong>{{.Name}}</strong><span class="clip">{{.StreamURL}}</span></span>
+      </a>
+      <a class="row-action" href="/stations/{{.ID}}/edit" aria-label="Edit {{.Name}}">Edit</a>
+    </li>
+    {{end}}
+  </ul>{{else}}<p>You have no stations yet.</p>{{end}}
+  <a class="button" href="/stations/new">Add a station</a>
+</section>{{end}}

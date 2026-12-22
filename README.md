@@ -1,1 +1,63 @@
 # radio_site
+
+An internet radio directory in Go. Visitors tune in from the browser; members add
+stations and see how many people listen.
+
+## Run it
+
+Needs Go 1.27 or newer.
+
+```bash
+go run .
+```
+
+Open http://localhost:8000. Data goes into `data/radio.db` (SQLite).
+
+## Settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `8000` | Port to listen on |
+| `SITE_NAME` | `My Radio Site` | Name in the header and page titles |
+| `DATABASE_URL` | none | Postgres address; replaces SQLite when set |
+| `DB_PATH` | `data/radio.db` | Where the SQLite file lives |
+
+## Make someone an admin
+
+Admins can edit or delete any station and delete users at `/admin`. Sign up on the
+site first, then:
+
+```bash
+go run . make-admin USERNAME
+```
+
+## Test
+
+```bash
+go test ./...
+```
+
+Set `TEST_DATABASE_URL` to run the same tests on Postgres. They erase that database.
+
+## Deploy to Heroku
+
+The app needs the Go buildpack and a Postgres database. It won't start on Heroku
+without one, because Heroku's disk is erased on every restart.
+
+```bash
+heroku buildpacks:set heroku/go
+heroku addons:create heroku-postgresql
+heroku run bin/radio_site make-admin USERNAME
+```
+
+## How it fits together
+
+- `main.go`: settings, startup and the `make-admin` command
+- `app.go`: routes, accounts, stations, dashboard and admin
+- `store.go`: every database query, for SQLite and Postgres
+- `templates/`, `static/`: pages, styles and the player, built into the binary
+
+While a stream plays, the browser pings the server every 25 seconds. That drives
+the listener counts, and each new listening session counts as one play.
+
+The typeface is Jost, under the licence in `static/jost-LICENSE.txt`.

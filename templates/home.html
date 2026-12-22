@@ -1,0 +1,38 @@
+{{define "content"}}
+<section class="tuner" data-player>
+  <div class="wide">
+    <h1>Turn the dial, hear a station</h1>
+    {{if .Data.Stations}}
+    <div class="dial" data-dial>
+      <div class="dial-band">
+        {{range .Data.Stations}}<a href="/stations/{{.ID}}" data-id="{{.ID}}" data-stream="{{.StreamURL}}" data-name="{{.Name}}">{{.Name}}</a>{{end}}
+        <span class="needle" aria-hidden="true"></span>
+      </div>
+    </div>
+    <div class="now">
+      {{template "controls"}}
+      <div><p class="now-name" data-name-out></p><p data-status role="status">Pick a station on the dial, then press play</p></div>
+    </div>
+    {{else}}
+    <p>No stations are on air yet. <a href="/stations/new">Add the first one</a>.</p>
+    {{end}}
+  </div>
+</section>
+{{if .Data.Stations}}
+<section class="wide">
+  <h2>On the dial</h2>
+  <ul class="stations">
+    {{range .Data.Stations}}
+    <li>
+      <a href="/stations/{{.ID}}">
+        {{template "art" .}}
+        <span class="station-text"><strong>{{.Name}}</strong><span class="clip">{{.Description}}</span></span>
+        <span class="station-meta">{{with category .Category}}<span>{{.}}</span>{{end}}{{if .Listeners}}<span>{{.Listeners}} listening</span>{{end}}</span>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+  {{if .Data.More}}<p>There are more stations on the dial. <a href="/signup">Sign up</a> or <a href="/login">log in</a> to hear them all.</p>{{end}}
+</section>
+{{end}}
+{{end}}
