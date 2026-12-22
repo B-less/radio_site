@@ -20,8 +20,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 //go:embed templates static
@@ -52,7 +50,7 @@ type App struct {
 	site      string
 	pages     map[string]*template.Template
 	assets    string // hash of static files, so browsers refetch them after a deploy
-	dummyHash []byte
+	dummyHash string
 }
 
 func newApp(store *Store, site string) (*App, error) {
@@ -94,7 +92,7 @@ func newApp(store *Store, site string) (*App, error) {
 		}
 		a.pages[strings.TrimSuffix(strings.TrimPrefix(name, "templates/"), ".html")] = t
 	}
-	a.dummyHash, err = bcrypt.GenerateFromPassword([]byte(randomToken()), bcrypt.DefaultCost)
+	a.dummyHash, err = hashPassword(randomToken())
 	return a, err
 }
 
@@ -323,11 +321,11 @@ func (a *App) signup(w http.ResponseWriter, r *http.Request) error {
 	}
 	form.Errors = append(form.Errors, passwordErrors(form.Username, password, r.PostFormValue("confirm"))...)
 	if len(form.Errors) == 0 {
-		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		hash, err := hashPassword(password)
 		if err != nil {
 			return err
 		}
-		id, err := a.store.createUser(r.Context(), form.Username, string(hash))
+		id, err := a.store.createUser(r.Context(), form.Username, hash)
 		if err == nil {
 			if err := a.startSession(w, r, id); err != nil {
 				return err
@@ -352,13 +350,24 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) error {
 	hash := a.dummyHash // so unknown usernames take as long as wrong passwords
 	u, err := a.store.userByName(r.Context(), form.Username)
 	if err == nil {
-		hash = []byte(u.PasswordHash)
+		hash = u.PasswordHash
 	} else if !errors.Is(err, errNotFound) {
 		return err
 	}
-	if bcrypt.CompareHashAndPassword(hash, []byte(r.PostFormValue("password"))) != nil || u == nil {
+	password := r.PostFormValue("password")
+	if !checkPassword(hash, password) || u == nil {
 		form.Errors = []string{"The username or password is wrong."}
 		return a.render(w, r, http.StatusUnprocessableEntity, "login", "Log in", form)
+	}
+	// Move accounts imported from Django to our own hash. Passwords beyond
+	// bcrypt's limit keep the old one.
+	if strings.HasPrefix(hash, djangoPrefix) && len(password) <= 72 {
+		if hash, err = hashPassword(password); err != nil {
+			return err
+		}
+		if err := a.store.setHash(r.Context(), u.ID, hash); err != nil {
+			return err
+		}
 	}
 	if err := a.startSession(w, r, u.ID); err != nil {
 		return err
@@ -391,17 +400,17 @@ func (a *App) changePassword(w http.ResponseWriter, r *http.Request) error {
 	u := currentUser(r)
 	password := r.PostFormValue("password")
 	errs := passwordErrors(u.Username, password, r.PostFormValue("confirm"))
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(r.PostFormValue("current"))) != nil {
+	if !checkPassword(u.PasswordHash, r.PostFormValue("current")) {
 		errs = append([]string{"Your current password is wrong."}, errs...)
 	}
 	if len(errs) > 0 {
 		return a.render(w, r, http.StatusUnprocessableEntity, "profile", "Profile", profileData{Errors: errs})
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := hashPassword(password)
 	if err != nil {
 		return err
 	}
-	if err := a.store.setPassword(r.Context(), u.ID, string(hash)); err != nil {
+	if err := a.store.setPassword(r.Context(), u.ID, hash); err != nil {
 		return err
 	}
 	if err := a.startSession(w, r, u.ID); err != nil {
@@ -542,6 +551,8 @@ func (a *App) stationForm(w http.ResponseWriter, r *http.Request, st *Station, t
 	return nil
 }
 
+var imageTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true}
+
 const imageTooBig = "Choose an image smaller than 5 MB."
 
 // readStationForm copies the submitted fields into st and returns the uploaded
@@ -590,8 +601,7 @@ func readStationForm(r *http.Request, st *Station) (*Image, []string) {
 		return nil, append(errs, "The image couldn't be read. Choose it again.")
 	}
 	img := &Image{ContentType: http.DetectContentType(data), Data: data}
-	switch img.ContentType {
-	case "image/jpeg", "image/png", "image/gif", "image/webp":
+	if imageTypes[img.ContentType] {
 		return img, errs
 	}
 	return nil, append(errs, "Choose a JPEG, PNG, GIF or WebP image.")

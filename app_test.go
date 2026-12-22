@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -246,4 +247,63 @@ func TestLocalPath(t *testing.T) {
 			t.Errorf("localPath(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestImportDjango(t *testing.T) {
+	s := newSite(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The password hash was made with Python's hashlib, as Django does.
+	const hash = "pbkdf2_sha256$1000$somesalt$mzoueZ+wBY32ASYOv2eEtLqjdjumRzLW33TMR5qkeSI="
+	_, err = old.Exec(`
+		CREATE TABLE auth_user (id INTEGER, username TEXT, password TEXT, is_active bool, is_superuser bool, date_joined datetime);
+		INSERT INTO auth_user VALUES (1, 'bless', '` + hash + `', 1, 1, '2025-03-22 13:36:07.490733'),
+			(7, 'ike', '` + hash + `', 1, 0, '2025-03-22 13:36:07'), (8, 'locked', '` + hash + `', 0, 0, '2025-03-22 13:36:07');
+		CREATE TABLE radio_radiostation (id INTEGER, name TEXT, description TEXT, stream_url TEXT, category TEXT, image TEXT, owner_id INTEGER, created_at datetime);
+		INSERT INTO radio_radiostation VALUES (5, 'Orphan', 'd', 'https://example.com/a', NULL, 'stations/gone.tif', NULL, '2025-03-22 18:07:00.643249'),
+			(9, 'Ike FM', 'd', 'https://example.com/b', 'music', 'stations/ike.png', 7, '2025-03-22 18:07:00');`)
+	old.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Mkdir(filepath.Join(dir, "stations"), 0o700)
+	os.WriteFile(filepath.Join(dir, "stations/ike.png"), png, 0o600)
+
+	if _, err := s.store.importDjango(t.Context(), path, dir, "nobody"); err == nil {
+		t.Fatal("import with an unknown owner succeeded")
+	}
+	if users, _ := s.store.users(t.Context()); len(users) != 0 {
+		t.Fatal("failed import left users behind")
+	}
+	report, err := s.store.importDjango(t.Context(), path, dir, "bless")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(report, "\n"), "Orphan: imported without its image")
+	contains(t, strings.Join(report, "\n"), "Imported 3 users and 2 stations.")
+	if _, err := s.store.importDjango(t.Context(), path, dir, "bless"); err == nil {
+		t.Fatal("second import succeeded")
+	}
+
+	b := s.browser(t)
+	b.post("/login", 422, "username", "ike", "password", "wrong")
+	b.post("/login", 422, "username", "locked", "password", "old password")
+	b.post("/login", 200, "username", "ike", "password", "old password")
+	contains(t, b.get("/dashboard/profile", 200), "22 March 2025")
+	mine := b.get("/dashboard/stations", 200)
+	contains(t, mine, "Ike FM")
+	if strings.Contains(mine, "Orphan") {
+		t.Error("ike got the orphan station")
+	}
+	u, err := s.store.userByName(t.Context(), "ike")
+	if err != nil || strings.HasPrefix(u.PasswordHash, djangoPrefix) {
+		t.Errorf("hash not upgraded (err %v)", err)
+	}
+	b.post("/login", 200, "username", "ike", "password", "old password") // with the new hash
+	b.post("/login", 200, "username", "bless", "password", "old password")
+	contains(t, b.get("/admin", 200), "Orphan")
 }

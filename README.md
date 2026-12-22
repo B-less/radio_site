@@ -31,6 +31,24 @@ site first, then:
 go run . make-admin USERNAME
 ```
 
+## Import the old Django site
+
+This copies users and stations from the version of the site that came before the Go
+rewrite. Old passwords keep working. Stations that had no owner go to the user you
+name last. It stops without changing anything if a username is already taken.
+
+Put the old `db.sqlite3` and `stations/` folder in `../old_site`, outside the project, then:
+
+```bash
+go run . import-django ../old_site/db.sqlite3 ../old_site USERNAME
+```
+
+To fill the Heroku database, run it on your computer with Heroku's address:
+
+```bash
+DATABASE_URL="$(heroku config:get DATABASE_URL)" go run . import-django ../old_site/db.sqlite3 ../old_site USERNAME
+```
+
 ## Test
 
 ```bash
@@ -52,8 +70,9 @@ heroku run bin/radio_site make-admin USERNAME
 
 ## How it fits together
 
-- `main.go`: settings, startup and the `make-admin` command
+- `main.go`: settings, startup and the commands
 - `app.go`: routes, accounts, stations, dashboard and admin
+- `password.go`, `import.go`: password checks and the import from Django
 - `store.go`: every database query, for SQLite and Postgres
 - `templates/`, `static/`: pages, styles and the player, built into the binary
 

@@ -219,9 +219,14 @@ func (s *Store) makeAdmin(ctx context.Context, username string) error {
 	return err
 }
 
+func (s *Store) setHash(ctx context.Context, userID int64, hash string) error {
+	_, err := s.exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
+	return err
+}
+
 // setPassword also signs the user out everywhere.
 func (s *Store) setPassword(ctx context.Context, userID int64, hash string) error {
-	if _, err := s.exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+	if err := s.setHash(ctx, userID, hash); err != nil {
 		return err
 	}
 	_, err := s.exec(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
