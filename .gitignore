@@ -2,3 +2,4 @@
 /data/
 /radio_site
 .env
+/deploy/radio_site

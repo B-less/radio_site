@@ -65,7 +65,7 @@ func run() error {
 	}
 
 	srv := &http.Server{
-		Addr:              ":" + env("PORT", "8000"),
+		Addr:              net.JoinHostPort(os.Getenv("HOST"), env("PORT", "8000")),
 		Handler:           app.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,

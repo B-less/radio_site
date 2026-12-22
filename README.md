@@ -19,6 +19,7 @@ Open http://localhost:8000. Data goes into `data/radio.db` (SQLite).
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8000` | Port to listen on |
+| `HOST` | every address | Address to listen on. `127.0.0.1` lets only this computer in |
 | `SITE_NAME` | `My Radio Site` | Name in the header and page titles |
 | `DATABASE_URL` | none | Postgres address; replaces SQLite when set |
 | `ALLOW_PRIVATE_STREAMS` | off | Set to `1` to allow streams on your own computer or network, for testing. Never on a public site |
@@ -69,6 +70,26 @@ To fill the Heroku database, run it on your computer with Heroku's address:
 DATABASE_URL="$(heroku config:get DATABASE_URL)" go run . import-django ../old_site/db.sqlite3 ../old_site USERNAME
 ```
 
+On your own server, after setting it up, copy the folder over from your computer:
+
+```bash
+scp -r ../old_site USER@SERVER:old_site
+```
+
+Then import it on the server, and delete the copy, which holds old password hashes:
+
+```bash
+sudo mv old_site /var/lib/radio_site/ && sudo chown -R radio_site: /var/lib/radio_site/old_site
+```
+
+```bash
+cd /var/lib/radio_site && sudo -u radio_site radio_site import-django old_site/db.sqlite3 old_site USERNAME
+```
+
+```bash
+sudo rm -r /var/lib/radio_site/old_site
+```
+
 ## Test
 
 ```bash
@@ -94,15 +115,52 @@ it against your plan's size limit. Run one web dyno only: each would play its ow
 
 ## Deploy to your own server
 
-Live shows need a server where you can open a port. Build with `go build`, run the
-program as a service, and:
+For Ubuntu 24.04 or Debian 12, or newer. First point your domain at the server: at your
+domain provider, add an A record with the server's IP address.
 
-- put a web server with HTTPS, such as Caddy or nginx, in front of `PORT`. For music
-  uploads, let it accept requests of 250 MB
-- open `LIVE_PORT` in the firewall. Broadcasting apps connect to it directly
-- if a proxy such as Cloudflare hides the server, set `LIVE_HOST` to an address that
-  reaches it
-- back up `data/`, which holds everything, music included
+On your computer, in this folder, build the program and copy it over. If the server has
+an ARM processor, use `GOARCH=arm64`.
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o deploy/radio_site .
+```
+
+In PowerShell on Windows, build with this instead:
+
+```powershell
+$env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="amd64"; go build -o deploy/radio_site .
+```
+
+```bash
+scp -r deploy USER@SERVER:
+```
+
+On the server, with your own domain and site name:
+
+```bash
+sudo bash deploy/setup.sh radio.example.com "My Radio Site"
+```
+
+The script installs [Caddy](https://caddyserver.com) for HTTPS and starts the site, also
+after a reboot. If your hosting provider has a firewall of its own, open ports 80, 443
+and 8005 there. To update the site later, repeat the same three commands.
+
+Sign up on the site, then make yourself an admin on the server:
+
+```bash
+cd /var/lib/radio_site && sudo -u radio_site radio_site make-admin USERNAME
+```
+
+- Settings are in `/etc/radio_site.env`. After a change, run `sudo systemctl restart radio_site`.
+- To see what the site logs: `journalctl -u radio_site -f`
+- Everything people add, music included, is in `/var/lib/radio_site/data/radio.db`. To
+  make a copy while the site runs, install `sqlite3` and run
+  `sudo sqlite3 /var/lib/radio_site/data/radio.db ".backup '/root/radio-backup.db'"`.
+  Keep copies on another computer.
+- If a proxy such as Cloudflare hides the server, set `LIVE_HOST` to an address that
+  reaches it, because broadcasting apps connect directly.
+- With another web server than Caddy, pass requests on to `127.0.0.1:8000` with the
+  original `Host` and `X-Forwarded-Proto: https`, and accept uploads of 250 MB.
 
 Broadcasting apps send their password unencrypted, as is usual for Icecast. It only
 works for that one station, and the Broadcast page can replace it.
