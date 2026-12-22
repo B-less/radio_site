@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -81,6 +82,9 @@ var stationColumns = []struct{ name, kind string }{
 	{"failures", "BIGINT NOT NULL DEFAULT 0"},   // failed stream checks in a row
 	{"down_since", "BIGINT NOT NULL DEFAULT 0"}, // when the first of them happened
 	{"checked_at", "BIGINT NOT NULL DEFAULT 0"},
+	{"hosted", "BIGINT NOT NULL DEFAULT 0"}, // 1 when this server does the broadcasting
+	{"stream_key", "TEXT NOT NULL DEFAULT ''"},
+	{"shuffle", "BIGINT NOT NULL DEFAULT 0"},
 }
 
 type User struct {
@@ -97,7 +101,7 @@ type Station struct {
 	Owner        string
 	Name         string
 	Description  string
-	StreamURL    string
+	StreamURL    string // empty when hosted
 	Category     string
 	Location     string
 	Language     string
@@ -109,15 +113,39 @@ type Station struct {
 	Failures     int64
 	DownSince    time.Time
 	Checked      bool
+
+	// For stations that this server broadcasts itself
+	Hosted     bool
+	StreamKey  string // the password for broadcasting apps
+	Shuffle    bool
+	TrackCount int64
+	Live       bool
 }
 
-func (s *Station) OffAir() bool { return s.Failures >= offAirAfter }
+// PlayURL is where the player gets the sound.
+func (s *Station) PlayURL() string {
+	if s.Hosted {
+		return fmt.Sprintf("/listen/%d", s.ID)
+	}
+	return s.StreamURL
+}
 
-// StreamStatus describes the last stream checks in a few words.
+func (s *Station) OffAir() bool {
+	if s.Hosted {
+		return !s.Live && s.TrackCount == 0
+	}
+	return s.Failures >= offAirAfter
+}
+
+// StreamStatus describes the state of the stream in a few words.
 func (s *Station) StreamStatus() string {
 	switch {
 	case s.OffAir():
 		return "Off air"
+	case s.Live:
+		return "Live"
+	case s.Hosted:
+		return "Auto DJ"
 	case !s.Checked:
 		return "Not checked yet"
 	case s.Failures > 0:
@@ -135,12 +163,13 @@ type Store struct {
 	db       *sql.DB
 	postgres bool
 	now      func() time.Time
+	isLive   func(stationID int64) bool // whether a show is on, for hosted stations
 }
 
 // openStore uses Postgres when dbURL is set, otherwise a SQLite file at path.
 func openStore(dbURL, path string) (*Store, error) {
-	s := &Store{postgres: dbURL != "", now: time.Now}
-	ddl := schema
+	s := &Store{postgres: dbURL != "", now: time.Now, isLive: func(int64) bool { return false }}
+	ddl := schema + trackSchema
 	var err error
 	if s.postgres {
 		ddl = strings.NewReplacer(
@@ -301,13 +330,14 @@ func (s *Store) deleteSession(ctx context.Context, tokenHash string) error {
 func (s *Store) stations(ctx context.Context, limit int, where string, args ...any) ([]*Station, error) {
 	query := `SELECT s.id, s.owner_id, u.username, s.name, s.description, s.stream_url, s.category,
 		s.location, s.language, s.website, s.image_version, s.created_at, s.failures, s.down_since, s.checked_at,
+		s.hosted, s.stream_key, s.shuffle, (SELECT COUNT(*) FROM tracks t WHERE t.station_id = s.id),
 		(SELECT COUNT(*) FROM listeners l WHERE l.station_id = s.id AND l.last_seen > ?),
 		(SELECT CAST(COALESCE(SUM(p.count), 0) AS BIGINT) FROM plays p WHERE p.station_id = s.id AND p.day >= ?)
 		FROM stations s JOIN users u ON u.id = s.owner_id `
 	if where != "" {
 		query += "WHERE " + where
 	}
-	query += " ORDER BY CASE WHEN s.failures >= " + strconv.Itoa(offAirAfter) + " THEN 1 ELSE 0 END, s.id DESC"
+	query += " ORDER BY CASE WHEN s.hosted = 0 AND s.failures >= " + strconv.Itoa(offAirAfter) + " THEN 1 ELSE 0 END, s.id DESC"
 	if limit > 0 {
 		query += " LIMIT " + strconv.Itoa(limit)
 	}
@@ -324,12 +354,13 @@ func (s *Store) stations(ctx context.Context, limit int, where string, args ...a
 		var created, down, checked int64
 		if err := rows.Scan(&st.ID, &st.OwnerID, &st.Owner, &st.Name, &st.Description, &st.StreamURL,
 			&st.Category, &st.Location, &st.Language, &st.Website, &st.ImageVersion, &created,
-			&st.Failures, &down, &checked, &st.Listeners, &st.Plays); err != nil {
+			&st.Failures, &down, &checked, &st.Hosted, &st.StreamKey, &st.Shuffle, &st.TrackCount, &st.Listeners, &st.Plays); err != nil {
 			return nil, err
 		}
 		st.Created = time.Unix(created, 0).UTC()
 		st.DownSince = time.Unix(down, 0).UTC()
 		st.Checked = checked > 0
+		st.Live = st.Hosted && s.isLive(st.ID)
 		out = append(out, &st)
 	}
 	return out, rows.Err()
@@ -355,18 +386,24 @@ func (s *Store) saveStation(ctx context.Context, st *Station, img *Image) error 
 	}
 	defer tx.Rollback()
 	now := s.now()
+	hosted := 0
+	if st.Hosted {
+		hosted = 1
+	}
 	if st.ID == 0 {
 		err = tx.QueryRowContext(ctx, s.q(`INSERT INTO stations (owner_id, name, description, stream_url, category,
-			location, language, website, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`),
-			st.OwnerID, st.Name, st.Description, st.StreamURL, st.Category, st.Location, st.Language, st.Website, now.Unix()).Scan(&st.ID)
+			location, language, website, hosted, stream_key, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`),
+			st.OwnerID, st.Name, st.Description, st.StreamURL, st.Category, st.Location, st.Language, st.Website,
+			hosted, st.StreamKey, now.Unix()).Scan(&st.ID)
 	} else {
 		// A new stream address starts with a clean record.
 		_, err = tx.ExecContext(ctx, s.q(`UPDATE stations SET name = ?, description = ?, category = ?,
-			location = ?, language = ?, website = ?,
+			location = ?, language = ?, website = ?, hosted = ?, stream_key = ?,
 			failures = CASE WHEN stream_url = ? THEN failures ELSE 0 END,
 			checked_at = CASE WHEN stream_url = ? THEN checked_at ELSE 0 END,
 			stream_url = ? WHERE id = ?`),
-			st.Name, st.Description, st.Category, st.Location, st.Language, st.Website,
+			st.Name, st.Description, st.Category, st.Location, st.Language, st.Website, hosted, st.StreamKey,
 			st.StreamURL, st.StreamURL, st.StreamURL, st.ID)
 	}
 	if err != nil {

@@ -1,7 +1,10 @@
 {{define "content"}}<section class="wide">
   {{if .Data.Stations}}
   <h1>{{if eq .Data.Listeners 0}}Nobody is listening right now{{else if eq .Data.Listeners 1}}1 person is listening now{{else}}{{.Data.Listeners}} people are listening now{{end}}</h1>
-  {{range .Data.Stations}}{{if .OffAir}}<div class="alarm">
+  {{range .Data.Stations}}{{if and .OffAir .Hosted}}<div class="alarm">
+    <p><strong>{{.Name}} is off air.</strong> Go live, or add music so that Auto DJ can play.</p>
+    <a class="button" href="/stations/{{.ID}}/broadcast">Broadcast</a>
+  </div>{{else if .OffAir}}<div class="alarm">
     <p><strong>{{.Name}} is off air.</strong> Its stream stopped answering {{ago .DownSince}}, so visitors hear nothing.</p>
     <a class="button" href="/stations/{{.ID}}/edit?test">Check the stream</a>
   </div>{{end}}{{end}}
@@ -26,7 +29,7 @@
       <th scope="row"><a href="/stations/{{.ID}}">{{.Name}}</a></th>
       <td>{{if .OffAir}}<strong class="bad">Off air</strong>{{else}}{{.StreamStatus}}{{end}}</td>
       <td>{{.Listeners}}</td><td>{{.Plays}}</td>
-      <td><a href="/stations/{{.ID}}/edit" aria-label="Edit {{.Name}}">Edit</a></td>
+      <td class="actions">{{if .Hosted}}<a href="/stations/{{.ID}}/broadcast" aria-label="Broadcast {{.Name}}">Broadcast</a>{{end}}<a href="/stations/{{.ID}}/edit" aria-label="Edit {{.Name}}">Edit</a></td>
     </tr>{{end}}</tbody>
   </table></div>
   {{else}}

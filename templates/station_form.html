@@ -4,12 +4,21 @@
     {{template "errors" .Data.Errors}}
     {{with .Data.Station}}
     <form method="post" enctype="multipart/form-data" class="fields" data-station-form>
-      <label for="stream_url">Stream address</label>
-      <div class="with-button">
-        <input id="stream_url" name="stream_url" type="url" value="{{.StreamURL}}" maxlength="500" placeholder="https://" aria-describedby="stream-hint" required>
-        <button type="button" class="button outline js-only" data-test>Test stream</button>
+      <fieldset class="choices">
+        <legend>Where does the sound come from?</legend>
+        <label><input type="radio" name="source" value="hosted"{{if .Hosted}} checked{{end}}>
+          <span><strong>This site</strong>Go live with BUTT, Mixxx or a similar app. Auto DJ plays your music the rest of the time.</span></label>
+        <label><input type="radio" name="source" value="link"{{if not .Hosted}} checked{{end}}>
+          <span><strong>Another service</strong>You already stream with Radio.co, Live365, AzuraCast, Shoutcast, Icecast or similar.</span></label>
+      </fieldset>
+      <div class="link-only">
+        <label for="stream_url">Stream address or Radio.co station ID</label>
+        <div class="with-button">
+          <input id="stream_url" name="stream_url" value="{{.StreamURL}}" maxlength="500" placeholder="https://" inputmode="url" autocapitalize="none" spellcheck="false" aria-describedby="stream-hint">
+          <button type="button" class="button outline js-only" data-test>Test stream</button>
+        </div>
+        <p class="hint" id="stream-hint" role="status" data-test-result>The direct audio link from your streaming service, not your web page. For Radio.co, the ID that starts with s is enough.</p>
       </div>
-      <p class="hint" id="stream-hint" role="status" data-test-result>The direct audio link from your streaming service, not your web page.</p>
       <label for="name">Name</label>
       <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
       <label for="description">What do you play?</label>

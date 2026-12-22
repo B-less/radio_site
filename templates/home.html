@@ -41,7 +41,7 @@
       <div class="station-text">
         <a href="/stations/{{.ID}}">{{.Name}}</a>
         <span class="clip">{{.Description}}</span>
-        <span class="small">{{if .OffAir}}<strong class="bad">Off air</strong> {{end}}{{join (category .Category) .Location}}</span>
+        <span class="small">{{if .OffAir}}<strong class="bad">Off air</strong> {{else if .Live}}<strong class="live">Live</strong> {{end}}{{join (category .Category) .Location}}</span>
       </div>
       <button type="button" class="play" data-toggle>{{template "play-icon"}}</button>
     </li>

@@ -9,7 +9,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 // so the sound carries on while people browse.
 
 // Must be well inside listenerWindow in store.go.
-const PING_EVERY = 25_000;
+const PING_EVERY = 10_000; // also how soon a new song title shows
 const IDLE = "Press play to listen";
 
 const audio = new Audio();
@@ -18,27 +18,50 @@ let station = null; // {id, name, stream}
 let on = false;
 let status = IDLE;
 let pinger;
+let heard = false; // whether this station has made a sound since it was chosen
+let retries = 0;
+let retry;
 
 function play(next) {
   station = next;
   on = true;
   status = "Tuning in…";
-  clearInterval(pinger);
-  audio.src = station.stream;
-  // Failures also fire "error", except when the browser blocks playback.
-  audio.play().catch((e) => {
-    if (e.name === "NotAllowedError") stop(IDLE);
-  });
+  heard = false;
+  retries = 0;
+  connect();
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: station.name });
   }
   draw();
 }
 
+function connect() {
+  clearInterval(pinger);
+  clearTimeout(retry);
+  audio.src = station.stream;
+  // Failures also fire "error", except when the browser blocks playback.
+  audio.play().catch((e) => {
+    if (e.name === "NotAllowedError") stop(IDLE);
+  });
+}
+
+// lost handles a stream that broke off. That happens when a live show takes
+// over from Auto DJ, or when the connection drops, so try again for a while.
+function lost(message) {
+  if (!on) return;
+  if (!heard || retries >= 6) return stop(message);
+  retries++;
+  setStatus("Reconnecting…");
+  clearInterval(pinger);
+  clearTimeout(retry);
+  retry = setTimeout(connect, Math.min(400 * 2 ** (retries - 1), 8000));
+}
+
 function stop(message) {
   on = false;
   status = message;
   clearInterval(pinger);
+  clearTimeout(retry);
   // Drop the connection: pausing a live stream would keep downloading it.
   audio.pause();
   audio.removeAttribute("src");
@@ -51,8 +74,19 @@ function toggle(next) {
   else play(next);
 }
 
-function ping() {
-  fetch(`/stations/${station.id}/ping`, { method: "POST" }).catch(() => {});
+// ping tells the server that someone is listening and learns what's on.
+async function ping() {
+  const { id } = station;
+  try {
+    const response = await fetch(`/stations/${id}/ping`, { method: "POST" });
+    const { playing } = await response.json();
+    if (on && station.id === id && !audio.paused && audio.readyState > 2) {
+      retries = 0;
+      setStatus(playing);
+    }
+  } catch {
+    // The next ping may get through. The sound doesn't depend on it.
+  }
 }
 
 function setStatus(text) {
@@ -63,14 +97,15 @@ function setStatus(text) {
 
 audio.addEventListener("playing", () => {
   if (!on) return;
-  setStatus("Playing live");
+  heard = true;
+  setStatus("Playing");
   clearInterval(pinger);
   ping();
   pinger = setInterval(ping, PING_EVERY);
 });
 audio.addEventListener("waiting", () => setStatus("Buffering…"));
-audio.addEventListener("ended", () => on && stop("The stream ended"));
-audio.addEventListener("error", () => on && stop("This station isn't answering. It may be off air."));
+audio.addEventListener("ended", () => lost("The station has gone off air"));
+audio.addEventListener("error", () => lost("This station isn't answering. It may be off air."));
 if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("pause", () => on && stop("Stopped"));
   navigator.mediaSession.setActionHandler("stop", () => on && stop("Stopped"));
@@ -80,6 +115,10 @@ if ("mediaSession" in navigator) {
 function stationOf(element) {
   const { id, name, stream } = element.closest("[data-station]").dataset;
   return { id, name, stream };
+}
+
+function failed() {
+  return !on && status !== IDLE && status !== "Stopped";
 }
 
 function setText(element, text) {
@@ -109,8 +148,8 @@ function draw() {
   const pageStatus = $("[data-status]");
   if (pageStatus) {
     pageStatus.dataset.idle ??= pageStatus.textContent;
-    const here = stationOf(pageStatus).id === station.id && status !== IDLE && status !== "Stopped";
-    setText(pageStatus, !here ? pageStatus.dataset.idle : status === "Playing live" ? "Playing live. It keeps playing while you browse." : status);
+    const here = stationOf(pageStatus).id === station.id && on;
+    setText(pageStatus, here ? status : station.id === stationOf(pageStatus).id && failed() ? status : pageStatus.dataset.idle);
   }
 
   const band = $(".dial-band");
@@ -233,8 +272,10 @@ document.addEventListener("submit", async (e) => {
   if (form.method === "get") return visit(searchURL(form)).catch(() => (location.href = searchURL(form)));
 
   const button = $("button:not([type=button])", form);
-  button.disabled = true;
+  const label = button.textContent;
   const data = new FormData(form);
+  button.disabled = true;
+  if (form.dataset.busy) button.textContent = form.dataset.busy;
   const body = form.enctype === "multipart/form-data" ? data : new URLSearchParams(data);
   try {
     await visit(form.action, { options: { method: "POST", body } });
@@ -248,6 +289,7 @@ document.addEventListener("submit", async (e) => {
     form.before(list);
   }
   button.disabled = false;
+  button.textContent = label;
 });
 
 let typing;
@@ -311,6 +353,20 @@ async function testStream(button) {
   button.disabled = false;
   if (button.isConnected && input.value === address) showTest(result.message, result.ok ? "good" : "bad");
 }
+
+// The broadcast page shows when a show starts or ends without a reload.
+setInterval(async () => {
+  if (document.hidden || !$("[data-refresh]")) return;
+  const at = location.href;
+  const visitNumber = visits;
+  try {
+    const { page } = await load(at);
+    const next = $("[data-refresh]", page);
+    if (visitNumber === visits && next) $("[data-refresh]")?.replaceWith(document.adoptNode(next));
+  } catch {
+    // Try again next time.
+  }
+}, 5000);
 
 async function copyLink(button) {
   try {

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -40,6 +42,28 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	mb, err := strconv.Atoi(env("MUSIC_MB", "200"))
+	if err != nil {
+		return fmt.Errorf("MUSIC_MB: %w", err)
+	}
+	app.musicLimit = int64(mb) << 20
+
+	// Heroku only passes web traffic through, so broadcasting apps can't reach us there.
+	livePort := env("LIVE_PORT", "8005")
+	if os.Getenv("DYNO") != "" {
+		livePort = "off"
+	}
+	if livePort != "off" {
+		ln, err := net.Listen("tcp", ":"+livePort)
+		if err != nil {
+			return fmt.Errorf("live shows: %w", err)
+		}
+		defer ln.Close()
+		app.live = LiveAddress{Host: os.Getenv("LIVE_HOST"), Port: ln.Addr().(*net.TCPAddr).Port}
+		go app.serveLive(ln)
+		log.Printf("live shows on %s", ln.Addr())
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + env("PORT", "8000"),
 		Handler:           app.routes(),
@@ -51,6 +75,7 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.RegisterOnShutdown(app.hub.close) // or listeners would keep us waiting
 	watching := make(chan struct{})
 	go func() {
 		defer close(watching)

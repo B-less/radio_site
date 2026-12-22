@@ -1,0 +1,70 @@
+{{define "content"}}{{with .Data}}
+<section class="wide">
+  <h1>Broadcast {{.Station.Name}}</h1>
+  <p class="lead" id="broadcast-status" data-refresh>{{if .Live}}<strong class="live">You're live.</strong> {{with .NowPlaying}}Now on: {{.}}{{else}}Listeners hear your show.{{end}}
+    {{- else if .Tracks}}<strong>Auto DJ is on.</strong> {{with .NowPlaying}}Now on: {{.}}{{else}}It starts playing as soon as someone listens.{{end}}
+    {{- else}}<strong class="bad">Off air.</strong> Go live or add music below.{{end}}</p>
+  {{template "errors" .Errors}}
+  <div class="columns flush">
+    <section class="about">
+      <h2>Auto DJ</h2>
+      <p>Plays this music whenever you're not live, and steps aside when you are.</p>
+      <form method="post" enctype="multipart/form-data" action="/stations/{{.Station.ID}}/tracks" class="fields upload" data-busy="Uploading…">
+        <label for="tracks">Add MP3 files</label>
+        <div class="with-button">
+          <input id="tracks" name="tracks" type="file" accept="audio/mpeg,.mp3" multiple required aria-describedby="tracks-hint">
+          <button class="button">Upload</button>
+        </div>
+        <p class="hint" id="tracks-hint">{{mb .Used}} of {{mb .Limit}} MB used. Up to 50 MB each. Only add music you have the right to broadcast.</p>
+      </form>
+      {{if .Tracks}}
+      <form method="post" action="/stations/{{.Station.ID}}/shuffle" class="shuffle" data-autosubmit>
+        <label><input type="checkbox" name="shuffle" value="1"{{if .Station.Shuffle}} checked{{end}}> Shuffle</label>
+        <button class="button outline no-js">Save</button>
+        <span class="quiet">{{plural .Station.TrackCount "track" "tracks"}}, {{clock .TotalLasting}}</span>
+      </form>
+      <ol class="tracks">
+        {{range $i, $t := .Tracks}}<li>
+          <span class="track-title">{{.Title}}</span><span class="quiet">{{clock .Duration}}</span>
+          {{if and $i (not $.Data.Station.Shuffle)}}<form method="post" action="/stations/{{.StationID}}/tracks/{{.ID}}/up"><button class="link" aria-label="Move {{.Title}} up">Move up</button></form>{{end}}
+          <form method="post" action="/stations/{{.StationID}}/tracks/{{.ID}}/delete" data-confirm="Delete {{.Title}}?"><button class="link bad" aria-label="Delete {{.Title}}">Delete</button></form>
+        </li>{{end}}
+      </ol>
+      {{end}}
+    </section>
+    <section class="about">
+      <h2>Go live</h2>
+      {{if .Port}}
+      <p>Enter these in your broadcasting app, then press its play or connect button. You take over from Auto DJ at once.</p>
+      <dl class="facts settings">
+        <dt>Server type</dt><dd>Icecast</dd>
+        <dt>Address</dt><dd><code>{{.Host}}</code></dd>
+        <dt>Port</dt><dd><code>{{.Port}}</code></dd>
+        <dt>Mountpoint</dt><dd><code>{{.Mount}}</code></dd>
+        <dt>User</dt><dd><code>source</code></dd>
+        <dt>Password</dt><dd><code>{{.Station.StreamKey}}</code></dd>
+        <dt>Codec</dt><dd>MP3, 128 kbit/s or more</dd>
+      </dl>
+      <details><summary>Set up BUTT</summary><ol>
+        <li>Get BUTT, a free app for Windows, Mac and Linux, from <a href="https://danielnoethen.de/butt/" target="_blank" rel="noopener">danielnoethen.de/butt</a>.</li>
+        <li>Open Settings. On the Main tab, under Server, choose Add.</li>
+        <li>Choose Icecast and fill in the address, port, password, mountpoint and user from above.</li>
+        <li>On the Audio tab, choose your microphone or mixer and set the codec to MP3.</li>
+        <li>Press the play button. The status above changes to "You're live".</li>
+      </ol></details>
+      <details><summary>Set up Mixxx</summary><ol>
+        <li>Open Preferences and choose Live Broadcasting.</li>
+        <li>Set the type to Icecast 2. Fill in the host, port, mount, login (the user above) and password.</li>
+        <li>Under encoding, set the format to MP3.</li>
+        <li>Turn on Live Broadcasting from the Options menu.</li>
+      </ol></details>
+      <details><summary>Other apps</summary><p>Any app that can send MP3 to an Icecast 2 server works, such as RadioDJ, SAM Broadcaster or Rocket Broadcaster. Use the same details.</p></details>
+      <form method="post" action="/stations/{{.Station.ID}}/key" data-confirm="Make a new password? Your broadcasting app stops working until you enter it there."><button class="link">Make a new password</button></form>
+      {{else}}
+      <p>Live shows aren't available where this site is hosted, because broadcasting apps can't connect to it. Auto DJ works.</p>
+      {{end}}
+    </section>
+  </div>
+  <p><a href="/stations/{{.Station.ID}}">See the station page</a></p>
+</section>
+{{end}}{{end}}

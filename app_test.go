@@ -34,7 +34,7 @@ func newSite(t *testing.T) *site {
 	}
 	t.Cleanup(func() { store.db.Close() })
 	if dbURL != "" {
-		if _, err := store.db.Exec(`TRUNCATE users, sessions, stations, station_images, listeners, plays RESTART IDENTITY`); err != nil {
+		if _, err := store.db.Exec(`TRUNCATE users, sessions, stations, station_images, listeners, plays, tracks, track_pieces RESTART IDENTITY`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,6 +44,7 @@ func newSite(t *testing.T) *site {
 	}
 	app.check = func(context.Context, string) StreamResult { return StreamResult{OK: true, Message: "Works"} }
 	t.Cleanup(app.jobs.Wait)
+	t.Cleanup(app.hub.close)
 	srv := httptest.NewServer(app.routes())
 	t.Cleanup(srv.Close)
 	return &site{srv, store, app}
@@ -220,14 +221,14 @@ func TestListening(t *testing.T) {
 	}
 	guest.post("/stations/1/ping", 400) // no cookie yet
 	guest.get("/stations/1", 200)
-	guest.post("/stations/1/ping", 204)
-	guest.post("/stations/1/ping", 204)
+	guest.post("/stations/1/ping", 200)
+	guest.post("/stations/1/ping", 200)
 	check(1, 1)
-	ama.post("/stations/1/ping", 204)
+	ama.post("/stations/1/ping", 200)
 	check(2, 2)
 	now = now.Add(2 * time.Minute)
 	check(0, 2)
-	guest.post("/stations/1/ping", 204)
+	guest.post("/stations/1/ping", 200)
 	check(1, 3)
 	contains(t, ama.get("/dashboard", 200), "1 person is listening now")
 	contains(t, ama.get("/dashboard?days=7&station=1", 200), "1 March: 3 plays")

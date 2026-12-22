@@ -152,6 +152,9 @@ func (c *StreamChecker) check(ctx context.Context, address string) StreamResult 
 
 // checkStation checks one station's stream and records the result.
 func (a *App) checkStation(ctx context.Context, st *Station) {
+	if st.Hosted {
+		return // we know whether our own streams run
+	}
 	ok := a.check(ctx, st.StreamURL).OK
 	if ctx.Err() != nil {
 		return // shutting down: a cancelled check says nothing about the stream

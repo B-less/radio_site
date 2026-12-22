@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -32,6 +31,7 @@ const (
 	sessionCookie  = "session"
 	listenerCookie = "listener"
 	maxImage       = 5 << 20
+	maxForm        = maxImage + 1<<20
 	dialStations   = 6 // how many fit on the dial
 	guestStations  = 5 // how many stations the home page shows before login
 )
@@ -50,18 +50,22 @@ func categoryLabel(value string) string {
 }
 
 type App struct {
-	store     *Store
-	streams   *StreamChecker
-	check     func(context.Context, string) StreamResult // streams.check, except in tests
-	jobs      sync.WaitGroup                             // checks started by saving a station
-	site      string
-	pages     map[string]*template.Template
-	assets    string // hash of static files, so browsers refetch them after a deploy
-	dummyHash string
+	store      *Store
+	streams    *StreamChecker
+	check      func(context.Context, string) StreamResult // streams.check, except in tests
+	jobs       sync.WaitGroup                             // checks started by saving a station
+	hub        *Hub
+	live       LiveAddress
+	musicLimit int64 // bytes per station
+	site       string
+	pages      map[string]*template.Template
+	assets     string // hash of static files, so browsers refetch them after a deploy
+	dummyHash  string
 }
 
 func newApp(store *Store, streams *StreamChecker, site string) (*App, error) {
-	a := &App{store: store, streams: streams, check: streams.check, site: site, pages: map[string]*template.Template{}}
+	a := &App{store: store, streams: streams, check: streams.check, hub: newHub(store), musicLimit: 200 << 20, site: site, pages: map[string]*template.Template{}}
+	store.isLive = a.hub.isLive
 	h := sha256.New()
 	err := fs.WalkDir(files, "static", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -86,6 +90,8 @@ func newApp(store *Store, streams *StreamChecker, site string) (*App, error) {
 		"lower":    strings.ToLower,
 		"ago":      func(t time.Time) string { return ago(store.now().Sub(t)) },
 		"join":     joinNonEmpty,
+		"clock":    clockTime,
+		"mb":       megabytes,
 		"date":     func(t time.Time) string { return t.Format("2 January 2006") },
 		"plural":   plural,
 	}
@@ -151,9 +157,9 @@ type handler func(w http.ResponseWriter, r *http.Request) error
 
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
-	open := func(pattern string, h handler) { mux.Handle(pattern, a.wrap(h)) }
-	member := func(pattern string, h handler) { mux.Handle(pattern, a.wrap(requireUser(h))) }
-	admin := func(pattern string, h handler) { mux.Handle(pattern, a.wrap(requireUser(requireAdmin(h)))) }
+	open := func(pattern string, h handler) { mux.Handle(pattern, a.wrap(maxForm, h)) }
+	member := func(pattern string, h handler) { mux.Handle(pattern, a.wrap(maxForm, requireUser(h))) }
+	admin := func(pattern string, h handler) { mux.Handle(pattern, a.wrap(maxForm, requireUser(requireAdmin(h)))) }
 
 	static := http.FileServerFS(files)
 	mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +176,7 @@ func (a *App) routes() http.Handler {
 	open("GET /stations/{id}", a.stationPage)
 	open("GET /stations/{id}/image", a.stationImage)
 	open("POST /stations/{id}/ping", a.ping)
+	open("GET /listen/{id}", a.listen)
 
 	member("POST /stations/check", a.checkStream)
 	member("GET /stations/new", a.newStation)
@@ -177,6 +184,11 @@ func (a *App) routes() http.Handler {
 	member("GET /stations/{id}/edit", a.editStation)
 	member("POST /stations/{id}/edit", a.editStation)
 	member("POST /stations/{id}/delete", a.deleteStation)
+	member("GET /stations/{id}/broadcast", a.broadcastPage)
+	member("POST /stations/{id}/key", a.resetStreamKey)
+	member("POST /stations/{id}/shuffle", a.setShuffle)
+	mux.Handle("POST /stations/{id}/tracks", a.wrap(maxUpload, requireUser(a.uploadTracks)))
+	member("POST /stations/{id}/tracks/{track}/{action}", a.changeTrack)
 	member("GET /dashboard", a.dashboard)
 	member("GET /dashboard/profile", a.profile)
 	member("POST /dashboard/profile", a.changePassword)
@@ -193,7 +205,7 @@ func (a *App) routes() http.Handler {
 func secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; media-src http: https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; media-src 'self' http: https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		next.ServeHTTP(w, r)
@@ -207,10 +219,11 @@ func currentUser(r *http.Request) *User {
 	return u
 }
 
-func (a *App) wrap(h handler) http.Handler {
+// wrap also refuses to read more than limit bytes of a request.
+func (a *App) wrap(limit int64, h handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxImage+1<<20)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		err := func() error {
 			if c, err := r.Cookie(sessionCookie); err == nil {
@@ -556,8 +569,7 @@ func (a *App) ping(w http.ResponseWriter, r *http.Request) error {
 	if err := a.store.ping(r.Context(), st.ID, c.Value); err != nil {
 		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	return writeJSON(w, map[string]string{"playing": a.nowPlaying(st)})
 }
 
 // Managing stations
@@ -584,8 +596,7 @@ func (a *App) editableStation(r *http.Request) (*Station, error) {
 
 // checkStream answers the form's "Test stream" button.
 func (a *App) checkStream(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Content-Type", "application/json")
-	return json.NewEncoder(w).Encode(a.check(r.Context(), strings.TrimSpace(r.PostFormValue("stream_url"))))
+	return writeJSON(w, a.check(r.Context(), expandStream(r.PostFormValue("stream_url"))))
 }
 
 type stationForm struct {
@@ -595,7 +606,7 @@ type stationForm struct {
 }
 
 func (a *App) newStation(w http.ResponseWriter, r *http.Request) error {
-	return a.stationForm(w, r, &Station{OwnerID: currentUser(r).ID}, "Add a station")
+	return a.stationForm(w, r, &Station{OwnerID: currentUser(r).ID, Hosted: true}, "Add a station")
 }
 
 func (a *App) editStation(w http.ResponseWriter, r *http.Request) error {
@@ -611,6 +622,7 @@ func (a *App) stationForm(w http.ResponseWriter, r *http.Request, st *Station, t
 	if r.Method != http.MethodPost {
 		return a.render(w, r, http.StatusOK, "station_form", title, form)
 	}
+	wasHosted := st.Hosted && st.ID != 0
 	img, errs := a.readStationForm(r, st)
 	if len(errs) > 0 {
 		form.Errors = errs
@@ -619,7 +631,13 @@ func (a *App) stationForm(w http.ResponseWriter, r *http.Request, st *Station, t
 	if err := a.store.saveStation(r.Context(), st, img); err != nil {
 		return err
 	}
+	if wasHosted && !st.Hosted {
+		a.hub.silence(st.ID)
+	}
 	a.jobs.Go(func() { a.checkStation(context.Background(), st) })
+	if st.Hosted && !wasHosted {
+		return backToBroadcast(w, r, st) // to go live or add music
+	}
 	http.Redirect(w, r, fmt.Sprintf("/stations/%d", st.ID), http.StatusSeeOther)
 	return nil
 }
@@ -641,7 +659,13 @@ func (a *App) readStationForm(r *http.Request, st *Station) (*Image, []string) {
 
 	st.Name = strings.TrimSpace(r.PostFormValue("name"))
 	st.Description = strings.TrimSpace(r.PostFormValue("description"))
-	st.StreamURL = strings.TrimSpace(r.PostFormValue("stream_url"))
+	st.Hosted = r.PostFormValue("source") == "hosted"
+	st.StreamURL = ""
+	if !st.Hosted {
+		st.StreamURL = expandStream(r.PostFormValue("stream_url"))
+	} else if st.StreamKey == "" {
+		st.StreamKey = newStreamKey()
+	}
 	st.Category = r.PostFormValue("category")
 	st.Location = strings.TrimSpace(r.PostFormValue("location"))
 	st.Language = strings.TrimSpace(r.PostFormValue("language"))
@@ -654,7 +678,7 @@ func (a *App) readStationForm(r *http.Request, st *Station) (*Image, []string) {
 	if n := utf8.RuneCountInString(st.Description); n == 0 || n > 1000 {
 		errs = append(errs, "Describe the station in up to 1,000 characters.")
 	}
-	if msg := a.streams.addressError(st.StreamURL); msg != "" {
+	if msg := a.streams.addressError(st.StreamURL); !st.Hosted && msg != "" {
 		errs = append(errs, msg)
 	}
 	if utf8.RuneCountInString(st.Location) > 80 || utf8.RuneCountInString(st.Language) > 80 {
@@ -699,6 +723,7 @@ func (a *App) deleteStation(w http.ResponseWriter, r *http.Request) error {
 	if err := a.store.deleteStation(r.Context(), st.ID); err != nil {
 		return err
 	}
+	a.hub.silence(st.ID)
 	to := "/dashboard"
 	if st.OwnerID != currentUser(r).ID {
 		to = "/admin"
@@ -807,8 +832,15 @@ func (a *App) deleteUser(w http.ResponseWriter, r *http.Request) error {
 		a.errorPage(w, r, http.StatusUnprocessableEntity, "You can't delete your own account", "Ask another admin to delete it.")
 		return nil
 	}
+	stations, err := a.store.stations(r.Context(), 0, "s.owner_id = ?", id)
+	if err != nil {
+		return err
+	}
 	if err := a.store.deleteUser(r.Context(), id); err != nil {
 		return err
+	}
+	for _, st := range stations {
+		a.hub.silence(st.ID)
 	}
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 	return nil
